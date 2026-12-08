@@ -20,15 +20,24 @@ function draw(){
  }
  ctx.fillStyle='#183d38';ctx.beginPath();ctx.arc(last.x,last.y,5,0,Math.PI*2);ctx.fill();ctx.font='13px sans-serif';ctx.textAlign='left';ctx.fillText('X0 Y0 · početak',ox,result.direction==='down'?oy-12:oy+result.totalY*fit+24);
 }
+// All text fonts are web fonts; canvas needs them loaded before drawing.
+function fontReady(value,text=''){const [weight,family]=value.split('|');return document.fonts?document.fonts.load(weight+' 72px '+family,text+'ABCŠĆĐŽ АБВГЂЖЉЊЋЏШ').catch(()=>[]):Promise.resolve([]);}
+function loadTextFont(){fontReady($('text-font').value,$('text-input').value).then(fonts=>{if(!fonts.length)return;textPreview();if($('source-mode').value==='text'){invalidate();scheduleGenerate();}});}
 function textStyle(){const [weight,family]=$('text-font').value.split('|');return {weight,family};}
 function textPreview(){const {weight,family}=textStyle();$('text-sample').textContent=$('text-input').value||'Tvoj tekst';$('text-sample').style.fontFamily=family;$('text-sample').style.fontWeight=weight;}
-function renderText(){
- const text=$('text-input').value.trim();if(!text)throw new Error('Unesi tekst za sečenje.');
- if(!$('text-spacing').checkValidity())throw new Error('Razmak slova mora biti od 0 do 40 px.');
- const {weight,family}=textStyle(),c=document.createElement('canvas'),g=c.getContext('2d'),font=weight+' 720px '+family;g.font=font;
- const letters=Array.from(text),spacing=Number($('text-spacing').value)*4,widths=letters.map(l=>g.measureText(l).width);
- c.width=Math.ceil(widths.reduce((a,b)=>a+b,0)+spacing*(letters.length-1)+320);c.height=1280;
- g.font=font;g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.fillStyle='black';g.textBaseline='alphabetic';let x=160;letters.forEach((l,i)=>{g.fillText(l,x,940);x+=widths[i]+spacing;});return c;
+// Without a recipe, render the current text panel; a recipe {t,f,s} comes from a shared link.
+function textRecipe(){return {k:'t',t:$('text-input').value.trim(),f:$('text-font').value,s:Number($('text-spacing').value)};}
+function renderText(recipe){
+ if(!recipe&&!$('text-spacing').checkValidity())throw new Error('Razmak slova mora biti od 0 do 40 px.');
+ recipe=recipe||textRecipe();const text=String(recipe.t||'').trim().slice(0,120);if(!text)throw new Error('Unesi tekst za sečenje.');
+ const [weight,family]=String(recipe.f).split('|'),c=document.createElement('canvas'),g=c.getContext('2d'),font=weight+' 720px '+family,lineHeight=830;g.font=font;
+ const spacing=Math.max(0,Math.min(40,Number(recipe.s)||0))*4,lines=text.split(/\r?\n/).map(line=>{const letters=Array.from(line.trim()),widths=letters.map(l=>g.measureText(l).width);return {letters,widths,width:widths.reduce((a,b)=>a+b,0)+spacing*Math.max(0,letters.length-1)};});
+ const maxWidth=Math.max(...lines.map(l=>l.width));
+ // Size the canvas from real ink extents, so tall script fonts are never clipped.
+ const box=lines.flatMap(l=>l.letters).map(l=>g.measureText(l)),ascent=Math.max(500,...box.map(m=>m.actualBoundingBoxAscent)),descent=Math.max(0,...box.map(m=>m.actualBoundingBoxDescent)),baseline=Math.ceil(160+ascent);
+ c.width=Math.ceil(maxWidth+320);c.height=Math.ceil(baseline+descent+160+lineHeight*(lines.length-1));
+ g.font=font;g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.fillStyle='black';g.textBaseline='alphabetic';
+ lines.forEach((line,row)=>{let x=160+(maxWidth-line.width)/2;line.letters.forEach((l,i)=>{g.fillText(l,x,baseline+row*lineHeight);x+=line.widths[i]+spacing;});});return c;
 }
 function prepareOutline(){
  outlineNote='';
@@ -100,9 +109,49 @@ $('file').addEventListener('change',async()=>{
 });
 
 for(const id of ['threshold','invert','resolution','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
+$('text-font').addEventListener('change',loadTextFont);
 $('source-mode').addEventListener('change',()=>{++loadVersion;source=null;invalidate();const text=$('source-mode').value==='text';$('text-panel').hidden=!text;$('image-panel').hidden=$('source-mode').value!=='image';$('image-processing').hidden=$('source-mode').value!=='image';$('gallery-panel').hidden=$('source-mode').value!=='gallery';$('image-treatment').disabled=$('source-mode').value!=='image';$('file').value='';$('invert').checked=false;textPreview();status(text?'Unesi tekst, izaberi font i generiši putanju.':$('source-mode').value==='gallery'?'Izaberi oblik iz galerije.':'Učitaj sliku.');scheduleGenerate();});
+const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','resolution','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','editor-connection','editor-use','auto-generate'];
+const isDefault=el=>el.type==='checkbox'?el.checked===el.defaultChecked:el.tagName==='SELECT'?[...el.options].every(o=>o.selected===o.defaultSelected):el.value===el.defaultValue;
+let restoring=false;
+function shareUrl(){const params=new URLSearchParams();for(const id of shareIds){const el=$(id);if(!isDefault(el))params.set(id,el.type==='checkbox'?(el.checked?'1':'0'):el.value);}
+ const layout=CNCEditor.serialize();if(layout.list.length)params.set('editor',JSON.stringify(layout.list));
+ const query=params.toString();return {url:location.pathname+(query?'?'+query:'')+location.hash,skipped:layout.skipped};}
+// While a shared link is being restored, keep its address intact.
+function updateUrl(){if(!restoring)history.replaceState(null,'',shareUrl().url);}
+for(const id of shareIds)$(id).addEventListener(id==='source-mode'||$(id).type==='checkbox'?'change':'input',updateUrl);
+document.addEventListener('cnc-editor-change',updateUrl);
+$('share-link').addEventListener('click',async()=>{updateUrl();const skipped=shareUrl().skipped,note=skipped?' Učitane slike iz editora ('+skipped+') nisu u linku.':'';try{await navigator.clipboard.writeText(location.href);status('Link sa tekstom, podešavanjima i rasporedom u editoru je kopiran.'+note);}catch{status('Kopiraj adresu iz pregledača: '+location.href+note);}});
+// Rebuild an editor element from its recipe: text, single letter, gallery shape or a split part.
+async function buildRecipe(recipe){
+ if(!recipe||typeof recipe!=='object')throw new Error('Nepoznat element.');
+ if(recipe.k==='l'){await fontReady(String(recipe.f),String(recipe.c));return CNCEditor.letterImage(String(recipe.c).slice(0,8),String(recipe.f));}
+ if(recipe.k==='p'){const parts=CNCEditor.splitImage(await buildRecipe(recipe.of),30);if(parts.length!==recipe.n||!parts[recipe.i])throw new Error('Delovi se ne poklapaju.');return parts[recipe.i].image;}
+ const previous=source;
+ try{
+  if(recipe.k==='t'){await fontReady(String(recipe.f),String(recipe.t));source=renderText(recipe);}
+  else if(recipe.k==='g'){const url=new URL(String(recipe.s),location.href);if(url.origin!==location.origin)throw new Error('Oblik nije sa ovog sajta.');const img=new Image();img.src=url.href;await img.decode();source=img;}
+  else throw new Error('Nepoznat element.');
+  makeMask(false);return raster;
+ }finally{source=previous;}
+}
+async function restoreFromUrl(){const params=new URLSearchParams(location.search);if(![...params.keys()].some(k=>shareIds.includes(k)||k==='editor'))return;
+ restoring=true;
+ try{
+  // Source mode resets some options (e.g. invert), so apply it before the rest.
+  if(params.has('source-mode')&&[...$('source-mode').options].some(o=>o.value===params.get('source-mode'))){$('source-mode').value=params.get('source-mode');$('source-mode').dispatchEvent(new Event('change'));}
+  for(const id of shareIds){if(id==='source-mode'||id==='editor-use'||!params.has(id))continue;const el=$(id),value=params.get(id);if(el.type==='checkbox')el.checked=value==='1';else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===value))el.value=value;}else el.value=value;}
+  $('text-input').dispatchEvent(new Event('input'));loadTextFont();
+  if(params.has('editor')){
+   let failed=0;try{failed=(await CNCEditor.restore(JSON.parse(params.get('editor')),buildRecipe)).failed;}catch(error){failed=-1;}
+   $('editor-note').textContent=failed<0?'Raspored iz linka nije mogao da se učita.':failed?'Raspored je učitan, ali '+failed+' element(a) nije moglo da se napravi ponovo.':'Raspored iz linka je učitan.';
+  }
+  if(params.has('editor-use'))$('editor-use').checked=params.get('editor-use')==='1';
+  invalidate();scheduleGenerate();
+ }finally{restoring=false;}
+}
 $('auto-generate').addEventListener('change',()=>{clearTimeout(autoTimer);if($('auto-generate').checked)scheduleGenerate();});
-textPreview();
+textPreview();loadTextFont();restoreFromUrl();
 $('progress').addEventListener('input',draw);$('show-image').addEventListener('change',draw);
 $('confirm').addEventListener('change',()=>{$('download').disabled=!result||!$('confirm').checked;});
 $('download').addEventListener('click',()=>{if(!result||!$('confirm').checked)return;const url=URL.createObjectURL(new Blob([result.code],{type:'text/plain'})),a=document.createElement('a');a.href=url;const sourceName=$('editor-use').checked?'oblik-sa-postoljem':$('source-mode').value==='text'?$('text-input').value:($('file').files[0]?.name||$('filename').textContent);
@@ -121,7 +170,7 @@ for(const button of exampleButtons)button.addEventListener('click',()=>{
   $('source-mode').value='gallery';$('source-mode').dispatchEvent(new Event('change'));
   $('filename').textContent=button.dataset.title;
   $('threshold').value='128';$('threshold-value').value='128';
-  source=img;makeMask(false);CNCEditor.addImage(raster,button.dataset.title);
+  source=img;makeMask(false);CNCEditor.addImage(raster,button.dataset.title,{k:'g',s:new URL(img.src).pathname,n:button.dataset.title});
   clearExample();button.setAttribute('aria-pressed','true');
   $('editor-note').textContent=button.dataset.title+' je dodat. Prevuci element na željeno mesto; donji desni ugao menja veličinu. Svaki klik u galeriji dodaje novi element.';
   status('Oblik je dodat u editor. Rasporedi elemente po želji.');
@@ -135,12 +184,12 @@ function drawGcode(){if(!result||!gcodePoints.length)return;const c=$('gcode-pre
 $('gcode-step').addEventListener('input',()=>{stopGcode();drawGcode();});
 $('gcode-play').addEventListener('click',()=>{if(playFrame!==null){stopGcode();return;}if(!result)return;if(Number($('gcode-step').value)>=gcodePoints.length-1)$('gcode-step').value=0;let last=performance.now(),position=Number($('gcode-step').value);$('gcode-play').textContent='Ⅱ Pauziraj';const tick=now=>{position+=(now-last)*.15;last=now;$('gcode-step').value=Math.min(gcodePoints.length-1,Math.floor(position));drawGcode();if(position>=gcodePoints.length-1)stopGcode();else playFrame=requestAnimationFrame(tick);};playFrame=requestAnimationFrame(tick);});
 
-for(const id of ['editor-add','editor-image-add'])$(id).addEventListener('click',()=>{try{if($('source-mode').value==='text')source=renderText();if(!source)throw new Error('Prvo izaberi sliku, tekst ili galerijski oblik.');makeMask(false);CNCEditor.addImage(raster,$('source-mode').value==='text'?$('text-input').value:$('filename').textContent);$('editor-note').textContent='Oblik je dodat. Dodaj postolje i prevuci elemente da se preklapaju.';}catch(error){$('editor-note').textContent=error.message;}});
+for(const id of ['editor-add','editor-image-add'])$(id).addEventListener('click',()=>{try{if($('source-mode').value==='text')source=renderText();if(!source)throw new Error('Prvo izaberi sliku, tekst ili galerijski oblik.');const mode=$('source-mode').value,recipe=mode==='text'?textRecipe():mode==='gallery'&&source.src?{k:'g',s:new URL(source.src).pathname,n:$('filename').textContent}:null;makeMask(false);CNCEditor.addImage(raster,mode==='text'?$('text-input').value:$('filename').textContent,recipe);$('editor-note').textContent='Oblik je dodat. Dodaj postolje i prevuci elemente da se preklapaju.';}catch(error){$('editor-note').textContent=error.message;}});
  document.addEventListener('cnc-editor-drag-start',invalidate);
  $('editor-letters').addEventListener('click',()=>{try{
  if($('source-mode').value!=='text')throw new Error('Izaberi izvor Tekst i unesi slova koja želiš da rasporediš.');
  if(!$('text-spacing').checkValidity())throw new Error('Razmak slova mora biti od 0 do 40 px.');
- const {weight,family}=textStyle();CNCEditor.addLetters($('text-input').value,weight+' 720px '+family,Number($('text-spacing').value)*4);
+ CNCEditor.addLetters($('text-input').value,$('text-font').value,Number($('text-spacing').value)*4);
  $('editor-note').textContent='Svako slovo je poseban element. Prevuci slova na postolje tako da se preklapaju. Tačke i kvačice pomeraju se zajedno sa slovom, ali moraju biti spojene za sečenje jednog komada.';
  }catch(error){$('editor-note').textContent=error.message;}});
  document.addEventListener('cnc-editor-change',()=>{invalidate();scheduleGenerate();});
