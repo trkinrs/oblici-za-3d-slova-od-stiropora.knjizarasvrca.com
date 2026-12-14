@@ -2,6 +2,63 @@
 'use strict';
 const $=id=>document.getElementById(id), canvas=$('preview'),ctx=canvas.getContext('2d');
 let source=null,result=null,raster=null,loadVersion=0,outlineNote="",autoTimer=null,gcodePoints=[],gcodeBounds=null,gcodeFile=null,playFrame=null;
+$('width').closest('.cnc-fields').insertAdjacentHTML('afterend',`
+ <label class="check"><input type="checkbox" id="spacer"> Generiši distancer</label>
+ <div id="spacer-settings" hidden>
+  <label>Uvlačenje (mm)<input type="number" id="inset" min="0.01" step="any" required value="10"></label>
+  <small>Širina iznad važi za prednji oblik. Uvlačenje se meri od svake ivice, uključujući otvore. Tanki delovi mogu nestati ili se razdvojiti. Putanja je samo za distancer. Za prednji oblik isključi opciju i generiši zaseban fajl.</small>
+ </div>`);
+
+// Squared Euclidean distance to background. Vertical sweep followed by
+// the lower envelope of row parabolas, including a white border at the crop.
+function insetMask(mask,stride,left,top,w,h,mmPerPixel){
+ const mm=Number($('inset').value);
+ if(!Number.isFinite(mm)||mm<0.01)throw new Error('Unesi pozitivno uvlačenje u mm (najmanje 0,01).');
+ const radius=Math.round(mm/mmPerPixel);
+ if(!radius)throw new Error('Uvlačenje je premalo za ovu rezoluciju. Povećaj rezoluciju ili uvlačenje.');
+ const n=w+2,dist=new Int32Array(n*(h+2));
+ for(let x=1;x<=w;x++){
+  let d=0;
+  for(let y=1;y<=h;y++){
+   d=mask[(top+y-1)*stride+left+x-1]?d+1:0;
+   dist[y*n+x]=d*d;
+  }
+  d=0;
+  for(let y=h;y>0;y--){
+   const i=y*n+x;
+   d=dist[i]?d+1:0;
+   dist[i]=Math.min(dist[i],d*d);
+  }
+ }
+ const sites=new Int32Array(n),cuts=new Float64Array(n+1);
+ let x0=w,y0=h,x1=-1,y1=-1;
+ for(let y=0;y<h;y++){
+  const row=(y+1)*n;
+  let k=0;
+  cuts[0]=-Infinity;
+  for(let q=1;q<n;q++){
+   let s;
+   while(true){
+    const p=sites[k];
+    s=(dist[row+q]+q*q-dist[row+p]-p*p)/(2*(q-p));
+    if(s>cuts[k])break;
+    k--;
+   }
+   sites[++k]=q;cuts[k]=s;
+  }
+  cuts[k+1]=Infinity;k=0;
+  for(let x=1;x<=w;x++){
+   while(cuts[k+1]<x)k++;
+   const p=sites[k],i=(top+y)*stride+left+x-1;
+   if(dist[row+p]+(x-p)**2<=radius*radius){mask[i]=0;continue;}
+   x0=Math.min(x0,x-1);x1=Math.max(x1,x-1);y0=Math.min(y0,y);y1=Math.max(y1,y);
+  }
+ }
+ if(x1<0)throw new Error('Distancer je nestao. Smanji uvlačenje ili povećaj širinu prednjeg oblika.');
+ outlineNote+='Distancer · uvlačenje ≈ '+(radius*mmPerPixel).toFixed(2)+' mm. Proveri da li su ostali svi tanki delovi. ';
+ return [left+x0,top+y0,left+x1,top+y1];
+}
+
 function status(message,error=false){$('status').textContent=message;$('status').dataset.error=String(error);}
 function scheduleGenerate(){clearTimeout(autoTimer);if(!$('auto-generate').checked||(!source&&$('source-mode').value!=='text'&&!$('editor-use').checked))return;autoTimer=setTimeout(()=>{$('generate').click();},500);}
 function clearGcode(){stopGcode();gcodePoints=[];gcodeBounds=null;$('gcode-play').disabled=true;$('gcode-step').disabled=true;$('gcode-position').textContent='Generiši putanju ili učitaj .gcode fajl za pregled.';$('gcode-preview').getContext('2d').clearRect(0,0,1100,500);}
@@ -84,18 +141,25 @@ function makeMask(useEditor=true){
  const removed=removeSpecks(mask,w,h,Number($('specks').value));
  if(removed){outlineNote+='Uklonjeno sitnih tačaka: '+removed+'. ';minX=w;minY=h;maxX=maxY=-1;for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(mask[y*w+x]){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);}}
  if(maxX<0)throw new Error('Nenađeni oblici: promeni prag ili obrni boje.');
+ const originalWidth=maxX-minX+1;
+ if(useEditor&&$('spacer').checked){
+  [minX,minY,maxX,maxY]=insetMask(mask,w,minX,minY,originalWidth,maxY-minY+1,Number($('width').value)/originalWidth);
+ }
  const W=maxX-minX+1,H=maxY-minY+1,cropped=new Uint8Array(W*H);raster=document.createElement('canvas');raster.width=W;raster.height=H;const rc=raster.getContext('2d'),pixels=rc.createImageData(W,H);
  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x;cropped[i]=mask[(y+minY)*w+x+minX];if(cropped[i]){pixels.data[i*4]=24;pixels.data[i*4+1]=61;pixels.data[i*4+2]=56;pixels.data[i*4+3]=255;}}
  if(editing&&$('editor-connection').value==='manual'){let components=0;const seen=new Uint8Array(cropped.length),queue=new Int32Array(cropped.length);for(let start=0;start<cropped.length;start++){if(!cropped[start]||seen[start])continue;if(++components>1)throw new Error('Elementi u editoru nisu spojeni u jedan komad. Pomeri ih tako da se oblik i postolje preklapaju.');let head=0,tail=1;queue[0]=start;seen[start]=1;while(head<tail){const i=queue[head++],x=i%W;for(const j of [x>0?i-1:-1,x<W-1?i+1:-1,i>=W?i-W:-1,i<W*(H-1)?i+W:-1])if(j>=0&&cropped[j]&&!seen[j]){seen[j]=1;queue[tail++]=j;}}}}
- rc.putImageData(pixels,0,0);return {mask:cropped,w:W,h:H};
+ rc.putImageData(pixels,0,0);return {mask:cropped,w:W,h:H,originalWidth};
 }
 $('generate').addEventListener('click',()=>{
  clearTimeout(autoTimer);
  invalidate();if($('source-mode').value==='text'&&!$('editor-use').checked){try{source=renderText();}catch(error){status(error.message,true);return;}}if(!source&&!$('editor-use').checked){status('Prvo učitaj sliku ili izaberi primer.',true);return;}
  try{
   const options={};for(const id of ['width','margin','feed','heat','bedX','bedY']){if(!$(id).checkValidity())throw new Error('Proveri opseg polja: '+$(id).parentElement.firstChild.textContent);options[id]=Number($(id).value);}
-  options.endPosition=$('end-position').value;options.positioning=$('positioning').value;options.direction=$('direction').value;options.segmentLength=Number($('segment-length').value);options.sheet=$('sheet').value;options.copies=Number($('copies').value);options.copyGap=Number($('copy-gap').value);options.packagingFrame=$('packaging-frame').checked;options.frameShape=$('frame-shape').value;options.route=$('route').value;options.smoothing=Number($('smoothing').value);const {mask,w,h}=makeMask();result=FoamCNC.plan(mask,w,h,options);$('code').textContent=result.code;$('code-line-count').textContent='('+result.code.trimEnd().split(/\r?\n/).length.toLocaleString('sr-Latn')+' linija)';$('progress').disabled=false;$('progress').value=1000;$('confirm').disabled=false;loadGcode();
+  options.endPosition=$('end-position').value;options.positioning=$('positioning').value;options.direction=$('direction').value;options.segmentLength=Number($('segment-length').value);options.sheet=$('sheet').value;options.copies=Number($('copies').value);options.copyGap=Number($('copy-gap').value);options.packagingFrame=$('packaging-frame').checked;options.frameShape=$('frame-shape').value;options.route=$('route').value;options.smoothing=Number($('smoothing').value);const {mask,w,h,originalWidth}=makeMask();
+  if($('spacer').checked)options.width*=w/originalWidth;
+  result=FoamCNC.plan(mask,w,h,options);$('code').textContent=result.code;$('code-line-count').textContent='('+result.code.trimEnd().split(/\r?\n/).length.toLocaleString('sr-Latn')+' linija)';$('progress').disabled=false;$('progress').value=1000;$('confirm').disabled=false;loadGcode();
   const stats=[[result.count,'zatvorenih kontura'],[result.entries,'ulaznih proreza'],[result.totalX.toFixed(1)+' × '+result.totalY.toFixed(1),result.copies?'mm · ploča':'mm sa marginama'],[result.minutes.toFixed(1),'min · bez ubrzanja'],[(result.length/1000).toFixed(2),'m ukupne putanje']];
+  if($('spacer').checked)stats.unshift([result.shapeWidth.toFixed(1)+' × '+result.shapeHeight.toFixed(1),'mm · distancer bez margina']);
   if(result.copies)stats.unshift([result.copies+' / '+result.capacity,'kopija / kapacitet ploče']);
   for(const [value,label] of stats){const box=document.createElement('div'),b=document.createElement('b'),small=document.createElement('small');b.textContent=value;small.textContent=label;box.append(b,small);$('stats').append(box);}
   status(outlineNote+result.routeNote+'Povezana putanja je spremna: '+result.count+' kontura, '+result.moves.length+' tačaka. Rezolucija '+result.scale.toFixed(3)+' mm/px. Zaglađivanje '+(result.smoothing*result.scale).toFixed(3)+' mm ('+result.originalPoints+' → '+result.moves.length+' tačaka). Pregledaj narandžaste ulaze i simulaciju.');draw();
@@ -109,10 +173,10 @@ $('file').addEventListener('change',async()=>{
  try{const img=new Image();img.src=url;await img.decode();if(version!==loadVersion)return;if(img.naturalWidth*img.naturalHeight>40000000)throw new Error('Slika je prevelika. Smanji je na manje od 40 megapiksela.');source=img;status('Slika je učitana. Podesi dimenzije i generiši putanju.');draw();scheduleGenerate();}catch(error){if(version===loadVersion)status('Slika nije učitana. '+error.message,true);}finally{URL.revokeObjectURL(url);}
 });
 
-for(const id of ['threshold','invert','resolution','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
+for(const id of ['threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();$('spacer-settings').hidden=!$('spacer').checked;textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
 $('text-font').addEventListener('change',loadTextFont);
 $('source-mode').addEventListener('change',()=>{++loadVersion;source=null;invalidate();const text=$('source-mode').value==='text';$('text-panel').hidden=!text;$('image-panel').hidden=$('source-mode').value!=='image';$('image-processing').hidden=$('source-mode').value!=='image';$('gallery-panel').hidden=$('source-mode').value!=='gallery';$('image-treatment').disabled=$('source-mode').value!=='image';$('file').value='';$('invert').checked=false;textPreview();status(text?'Unesi tekst, izaberi font i generiši putanju.':$('source-mode').value==='gallery'?'Izaberi oblik iz galerije.':'Učitaj sliku.');scheduleGenerate();});
-const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','resolution','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','editor-connection','editor-use','auto-generate'];
+const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','editor-connection','editor-use','auto-generate'];
 const isDefault=el=>el.type==='checkbox'?el.checked===el.defaultChecked:el.tagName==='SELECT'?[...el.options].every(o=>o.selected===o.defaultSelected):el.value===el.defaultValue;
 let restoring=false;
 function shareUrl(){const params=new URLSearchParams();for(const id of shareIds){const el=$(id);if(!isDefault(el))params.set(id,el.type==='checkbox'?(el.checked?'1':'0'):el.value);}
@@ -158,7 +222,7 @@ $('confirm').addEventListener('change',()=>{$('download').disabled=!result||!$('
 $('download').addEventListener('click',()=>{if(!result||!$('confirm').checked)return;const url=URL.createObjectURL(new Blob([result.code],{type:'text/plain'})),a=document.createElement('a');a.href=url;const sourceName=$('editor-use').checked?'oblik-sa-postoljem':$('source-mode').value==='text'?$('text-input').value:($('file').files[0]?.name||$('filename').textContent);
 const base=sourceName.replace(/\.(png|jpe?g|webp|svg)$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,'-').trim().replace(/[. ]+$/,'').slice(0,120)||'oblik';
 const dimension=n=>Number(n.toFixed(1)).toString();
-a.download=base+'_'+dimension(result.shapeWidth)+'x'+dimension(result.shapeHeight)+'mm'+(result.positioning==='relative'?'_relative':'')+(result.copies?'_'+result.copies+'kom_'+result.totalX+'x'+result.totalY+'mm':'')+'.gcode';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+a.download=base+($('spacer').checked?'_distancer_'+$('inset').value+'mm':'')+'_'+dimension(result.shapeWidth)+'x'+dimension(result.shapeHeight)+'mm'+(result.positioning==='relative'?'_relative':'')+(result.copies?'_'+result.copies+'kom_'+result.totalX+'x'+result.totalY+'mm':'')+'.gcode';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 const exampleButtons=[...document.querySelectorAll('.cnc-example[data-image]')];
 function clearExample(){for(const button of exampleButtons)button.setAttribute('aria-pressed','false');}
 // Queue every click so loading a second shape never cancels the first addition.
@@ -212,3 +276,4 @@ for(const id of ['editor-add','editor-image-add'])$(id).addEventListener('click'
  document.addEventListener('cnc-editor-change',()=>{invalidate();scheduleGenerate();});
  draw();
 })();
+
