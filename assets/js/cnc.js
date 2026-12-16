@@ -97,8 +97,35 @@ function renderText(recipe){
  g.font=font;g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.fillStyle='black';g.textBaseline='alphabetic';
  lines.forEach((line,row)=>{let x=160+(maxWidth-line.width)/2;line.letters.forEach((l,i)=>{g.fillText(l,x,baseline+row*lineHeight);x+=line.widths[i]+spacing;});});return c;
 }
+// Build a solid shape before brightness thresholding so colored highlights
+// cannot become cuts. Transparent images use alpha; opaque images use white background.
+function prepareSilhouette(){
+ const silhouette_scale=Math.min(1,2048/Math.max(source.width,source.height));
+ const silhouette_canvas=document.createElement('canvas');
+ silhouette_canvas.width=Math.max(1,Math.round(source.width*silhouette_scale));
+ silhouette_canvas.height=Math.max(1,Math.round(source.height*silhouette_scale));
+ const silhouette_context=silhouette_canvas.getContext('2d',{willReadFrequently:true});
+ silhouette_context.drawImage(source,0,0,silhouette_canvas.width,silhouette_canvas.height);
+ const silhouette_pixels=silhouette_context.getImageData(0,0,silhouette_canvas.width,silhouette_canvas.height);
+ const silhouette_data=silhouette_pixels.data;
+ let silhouette_has_transparency=false;
+ for(let silhouette_index=3;silhouette_index<silhouette_data.length;silhouette_index+=4){
+  if(silhouette_data[silhouette_index]<128){silhouette_has_transparency=true;break;}
+ }
+ for(let silhouette_index=0;silhouette_index<silhouette_data.length;silhouette_index+=4){
+  const silhouette_foreground=silhouette_has_transparency
+   ?silhouette_data[silhouette_index+3]>=128
+   :Math.min(silhouette_data[silhouette_index],silhouette_data[silhouette_index+1],silhouette_data[silhouette_index+2])<245;
+  silhouette_data[silhouette_index]=silhouette_data[silhouette_index+1]=silhouette_data[silhouette_index+2]=silhouette_foreground?0:255;
+  silhouette_data[silhouette_index+3]=255;
+ }
+ silhouette_context.putImageData(silhouette_pixels,0,0);
+ outlineNote='Silueta: samo spoljašnji obris, bez unutrašnjih boja i otvora. ';
+ return silhouette_canvas;
+}
 function prepareOutline(){
  outlineNote='';
+ if($('source-mode').value==='image'&&$('silhouette').checked)return prepareSilhouette();
  if($('source-mode').value!=='image'||$('image-treatment').value==='silhouette')return source;
  const factor=Math.min(1,2048/Math.max(source.width,source.height)),w=Math.round(source.width*factor),h=Math.round(source.height*factor),c=document.createElement('canvas');c.width=w;c.height=h;
  const g=c.getContext('2d',{willReadFrequently:true});g.fillStyle='white';g.fillRect(0,0,w,h);g.drawImage(source,0,0,w,h);
@@ -182,10 +209,10 @@ $('file').addEventListener('change',async()=>{
  try{const img=new Image();img.src=url;await img.decode();if(version!==loadVersion)return;if(img.naturalWidth*img.naturalHeight>40000000)throw new Error('Slika je prevelika. Smanji je na manje od 40 megapiksela.');source=img;status('Slika je učitana. Podesi dimenzije i generiši putanju.');draw();scheduleGenerate();}catch(error){if(version===loadVersion)status('Slika nije učitana. '+error.message,true);}finally{URL.revokeObjectURL(url);}
 });
 
-for(const id of ['threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();$('spacer-settings').hidden=!$('spacer').checked;textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
+for(const id of ['threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','silhouette','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();$('spacer-settings').hidden=!$('spacer').checked;textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
 $('text-font').addEventListener('change',loadTextFont);
 $('source-mode').addEventListener('change',()=>{++loadVersion;source=null;invalidate();const text=$('source-mode').value==='text';$('text-panel').hidden=!text;$('image-panel').hidden=$('source-mode').value!=='image';$('image-processing').hidden=$('source-mode').value!=='image';$('gallery-panel').hidden=$('source-mode').value!=='gallery';$('image-treatment').disabled=$('source-mode').value!=='image';$('file').value='';$('invert').checked=false;textPreview();status(text?'Unesi tekst, izaberi font i generiši putanju.':$('source-mode').value==='gallery'?'Izaberi oblik iz galerije.':'Učitaj sliku.');scheduleGenerate();});
-const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','editor-connection','editor-use','auto-generate'];
+const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bedX','bedY','smoothing','end-position','positioning','direction','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','silhouette','image-treatment','editor-connection','editor-use','auto-generate'];
 const isDefault=el=>el.type==='checkbox'?el.checked===el.defaultChecked:el.tagName==='SELECT'?[...el.options].every(o=>o.selected===o.defaultSelected):el.value===el.defaultValue;
 let restoring=false;
 function shareUrl(){const params=new URLSearchParams();for(const id of shareIds){const el=$(id);if(!isDefault(el))params.set(id,el.type==='checkbox'?(el.checked?'1':'0'):el.value);}
@@ -285,4 +312,5 @@ for(const id of ['editor-add','editor-image-add'])$(id).addEventListener('click'
  document.addEventListener('cnc-editor-change',()=>{invalidate();scheduleGenerate();});
  draw();
 })();
+
 
