@@ -226,6 +226,16 @@ $('share-link').addEventListener('click',async()=>{updateUrl();const skipped=sha
 // Rebuild an editor element from its recipe: text, single letter, gallery shape or a split part.
 async function buildRecipe(recipe){
  if(!recipe||typeof recipe!=='object')throw new Error('Nepoznat element.');
+ if(recipe.k==='s')return CNCEditor.shapeImage(recipe);
+ if(recipe.k==='v'){
+  if(![recipe.w,recipe.h,recipe.a].every(Number.isFinite)||recipe.w<=0||recipe.h<=0||recipe.w>1000||recipe.h>1000)throw new Error('Neispravna rotacija.');
+  return CNCEditor.snapshotImage(await buildRecipe(recipe.of),recipe.w,recipe.h,recipe.a);
+ }
+ if(recipe.k==='c'){
+  const editor_image=await buildRecipe(recipe.of),editor_box=recipe.box;
+  if(!Array.isArray(editor_box)||editor_box.length!==4||!editor_box.every(Number.isInteger)||editor_box[0]<0||editor_box[1]<0||editor_box[2]<1||editor_box[3]<1||editor_box[0]+editor_box[2]>editor_image.width||editor_box[1]+editor_box[3]>editor_image.height)throw new Error('Neispravan rez.');
+  return CNCEditor.cropImage(editor_image,...editor_box);
+ }
  if(recipe.k==='l'){await fontReady(String(recipe.f),String(recipe.c));return CNCEditor.letterImage(String(recipe.c).slice(0,8),String(recipe.f));}
  if(recipe.k==='p'){const parts=CNCEditor.splitImage(await buildRecipe(recipe.of),30);if(parts.length!==recipe.n||!parts[recipe.i])throw new Error('Delovi se ne poklapaju.');return parts[recipe.i].image;}
  const previous=source;
@@ -312,5 +322,6 @@ for(const id of ['editor-add','editor-image-add'])$(id).addEventListener('click'
  document.addEventListener('cnc-editor-change',()=>{invalidate();scheduleGenerate();});
  draw();
 })();
+
 
 
