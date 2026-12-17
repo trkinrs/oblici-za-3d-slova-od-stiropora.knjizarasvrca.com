@@ -62,7 +62,89 @@ function insetMask(mask,stride,left,top,w,h,mmPerPixel){
 function status(message,error=false){$('status').textContent=message;$('status').dataset.error=String(error);}
 function scheduleGenerate(){clearTimeout(autoTimer);if(!$('auto-generate').checked||(!source&&$('source-mode').value!=='text'&&!$('editor-use').checked))return;autoTimer=setTimeout(()=>{$('generate').click();},500);}
 function clearGcode(){stopGcode();gcodePoints=[];gcodeBounds=null;$('gcode-play').disabled=true;$('gcode-step').disabled=true;$('gcode-position').textContent='Generiši putanju ili učitaj .gcode fajl za pregled.';$('gcode-preview').getContext('2d').clearRect(0,0,1100,500);}
-function invalidate(){clearTimeout(autoTimer);if(!gcodeFile)clearGcode();result=null;raster=null;$('confirm').checked=false;$('confirm').disabled=true;$('download').disabled=true;$('progress').disabled=true;$('stats').replaceChildren();$('code').textContent='Generiši novu putanju.';$('code-line-count').textContent='(0 linija)';draw();}
+function setupCosts(){
+ const panel=document.createElement('section');
+ panel.className='cnc-preview';
+ panel.id='cnc-costs';
+ const inputs=[
+  ['meters','Dužina LED trake (m)',0],
+  ['rate','LED traka (din/m)',800],
+  ['controller','Kontroler (din)',2000],
+  ['supply','Ispravljač (din)',1000],
+  ['glue','Lepljenje dioda (din)',1000]
+ ];
+ panel.innerHTML=`
+ <header><h2>Procena cene</h2></header>
+ <label class="check"><input id="cost-auto" type="checkbox" checked> Proceni dužinu po konturama</label>
+ <small id="cost-help"></small>
+ <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,136px),1fr));gap:12px;margin:18px 0">
+ ${inputs.map(([id,label,value])=>`<label style="display:grid;align-content:end;gap:5px;font-size:14px">${label}<input style="width:100%;min-width:0;padding:9px;border:1px solid #b7c9c0;border-radius:8px;color:inherit;font-size:16px" id="cost-${id}" type="number" inputmode="decimal" required min="0" max="10000000" step="0.01" value="${value}"></label>`).join('')}
+ </div>
+ <div>Sečenje stiropora · 1.000 din</div>
+ <label class="check"><input id="cost-xps" type="checkbox"> Stirodur (+500 din)</label>
+ <div style="background:#183d38;color:white;padding:16px;border-radius:12px;margin:12px 0;overflow-wrap:anywhere">
+ <div id="cost-detail" style="font-size:14px"></div>
+ <output id="cost-total" aria-live="polite" style="display:block;font-size:24px;font-weight:700;margin-top:4px"></output></div>
+ <small>Fiksne stavke se računaju jednom za ceo projekat. Za ručni unos metraže isključi procenu. Za stavke koje već imaš unesi 0.</small>`;
+ $('stats').after(panel);
+ const field=id=>$('cost-'+id);
+ const fmt=new Intl.NumberFormat('sr-Latn-RS',{maximumFractionDigits:2});
+ const money=n=>fmt.format(n)+' din';
+ let previous,estimate=null,manual='0';
+ function refresh(){
+  if(previous!==result){
+   previous=result;estimate=null;
+   if(result){
+    let mm=0;
+    for(let i=1;i<result.moves.length;i++){
+     const a=result.moves[i-1],b=result.moves[i];
+     if(b.type==='contour')mm+=Math.hypot(b.x-a.x,b.y-a.y);
+    }
+    estimate=Math.round(mm/10)/100;
+   }
+  }
+  const auto=field('auto').checked,m=field('meters');
+  m.disabled=auto;
+  if(auto)m.value=estimate??'';
+  field('help').textContent=auto?'Dužina prati spoljne i unutrašnje konture svih kopija, bez okvira za pakovanje i prelaza žice.':'Unesi ukupnu dužinu za sve delove reklame.';
+  const detail=field('detail'),total=field('total');
+  detail.textContent='';
+  if(inputs.some(([id])=>!field(id).checkValidity())){
+   total.textContent='Proveri unete iznose i dužinu.';return;
+  }
+  const value=id=>field(id).valueAsNumber;
+  const fixed=1000+(field('xps').checked?500:0)+value('controller')+value('supply')+value('glue');
+  if(auto&&estimate===null){
+   detail.textContent='Fiksno '+money(fixed);
+   total.textContent='Generiši putanju ili unesi dužinu ručno.';return;
+  }
+  const led=Math.round(value('meters')*value('rate')*100)/100;
+  detail.textContent='LED traka '+money(led)+' + fiksno '+money(fixed);
+  total.textContent='Ukupno '+money(fixed+led);
+ }
+ panel.addEventListener('input',e=>{
+  if(e.target===field('auto')&&!e.target.checked)field('meters').value=manual==='0'&&estimate!==null?estimate:manual;
+  if(!field('auto').checked)manual=field('meters').value;
+  refresh();
+ });
+ function read(){
+  if(inputs.some(([id])=>!field(id).checkValidity()))throw new Error('Proveri procenu cene.');
+  return {auto:field('auto').checked,xps:field('xps').checked,...Object.fromEntries(inputs.map(([id])=>[id,field(id).valueAsNumber||0]))};
+ }
+ function restore(data){
+  field('auto').checked=data?.auto!==false;field('xps').checked=data?.xps===true;
+  for(const [id,,fallback] of inputs){
+   const v=data?.[id];
+   field(id).value=Number.isFinite(v)&&v>=0&&v<=1e7?v:fallback;
+  }
+  manual=field('meters').value;refresh();
+ }
+ refresh();
+ return {refresh,read,restore};
+}
+const costs=setupCosts();
+
+function invalidate(){clearTimeout(autoTimer);if(!gcodeFile)clearGcode();result=null;costs.refresh();raster=null;$('confirm').checked=false;$('confirm').disabled=true;$('download').disabled=true;$('progress').disabled=true;$('stats').replaceChildren();$('code').textContent='Generiši novu putanju.';$('code-line-count').textContent='(0 linija)';draw();}
 function draw(){
  ctx.clearRect(0,0,canvas.width,canvas.height);
  if(!result){ctx.fillStyle='#82978c';ctx.font='22px sans-serif';ctx.textAlign='center';ctx.fillText(source?'Slika je učitana. Generiši putanju.':'Tvoja sledeća ideja počinje ovde.',550,380);return;}
@@ -186,7 +268,7 @@ $('generate').addEventListener('click',()=>{
   const options={};for(const id of ['width','margin','feed','heat','bedX','bedY']){if(!$(id).checkValidity())throw new Error('Proveri opseg polja: '+$(id).parentElement.firstChild.textContent);options[id]=Number($(id).value);}
   options.endPosition=$('end-position').value;options.positioning=$('positioning').value;options.direction=$('direction').value;options.segmentLength=Number($('segment-length').value);options.sheet=$('sheet').value;options.copies=Number($('copies').value);options.copyGap=Number($('copy-gap').value);options.packagingFrame=$('packaging-frame').checked;options.frameShape=$('frame-shape').value;options.route=$('route').value;options.smoothing=Number($('smoothing').value);const {mask,w,h,originalWidth}=makeMask();
   if($('spacer').checked)options.width*=w/originalWidth;
-  result=FoamCNC.plan(mask,w,h,options);$('code').textContent=result.code;$('code-line-count').textContent='('+result.code.trimEnd().split(/\r?\n/).length.toLocaleString('sr-Latn')+' linija)';$('progress').disabled=false;$('progress').value=1000;$('confirm').disabled=false;loadGcode();
+  result=FoamCNC.plan(mask,w,h,options);costs.refresh();$('code').textContent=result.code;$('code-line-count').textContent='('+result.code.trimEnd().split(/\r?\n/).length.toLocaleString('sr-Latn')+' linija)';$('progress').disabled=false;$('progress').value=1000;$('confirm').disabled=false;loadGcode();
   const stats=[[result.count,'zatvorenih kontura'],[result.entries,'ulaznih proreza'],[result.totalX.toFixed(1)+' × '+result.totalY.toFixed(1),result.copies?'mm · ploča':'mm sa marginama'],[result.minutes.toFixed(1),'min · bez ubrzanja'],[(result.length/1000).toFixed(2),'m ukupne putanje']];
   // Only finished edges, excluding entry cuts, packaging and travel.
   let ledMm=0;
@@ -287,7 +369,7 @@ function setupProjects(){
   try{
    const settings=Object.fromEntries(fields.map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));
    for(const id of fields){const el=$(id);if(el.type==="number"&&(!Number.isFinite(el.valueAsNumber)||!el.checkValidity()))throw new Error("Proveri polje "+el.parentElement.firstChild.textContent);}
-   const project={format:'CNC Studio',version:1,settings,items:CNCEditor.projectItems(),source:encodeSource(),filename:$('filename').textContent};
+   const project={format:'CNC Studio',version:1,settings,costs:costs.read(),items:CNCEditor.projectItems(),source:encodeSource(),filename:$('filename').textContent};
    if(project.source==="data:,"||project.items.some(i=>i.png==="data:,"))throw new Error("Slika je prevelika za čuvanje u ovom pregledaču.");
    const file=new Blob([JSON.stringify(project)],{type:'application/json'});
    if(file.size>limit)throw new Error('Projekat je veći od 96 MB. Smanji slike.');
@@ -344,7 +426,7 @@ function setupProjects(){
     const el=$(id);el[el.type==='checkbox'?'checked':'value']=p.settings[id];
    }
    source=image;$('filename').textContent=p.filename;
-   commit();
+   commit();costs.restore(p.costs);
    $('text-input').dispatchEvent(new Event('input'));loadTextFont();
    $('editor-note').textContent='Projekat je učitan. Izaberi element za uređivanje.';
    info.textContent='Učitano: '+file.name+' · Proveri dimenzije, grejanje i brzinu pre sečenja.';
