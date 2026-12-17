@@ -264,6 +264,96 @@ async function restoreFromUrl(){const params=new URLSearchParams(location.search
  }finally{restoring=false;}
 }
 $('auto-generate').addEventListener('change',()=>{clearTimeout(autoTimer);if($('auto-generate').checked)scheduleGenerate();});
+function setupProjects(){
+ const fields=[...shareIds,'show-image'],limit=96*1024*1024;
+ const panel=document.createElement('div');
+ panel.style.marginBottom='14px';
+ panel.innerHTML=`<div class="editor-tools">
+  <button type="button" id="project-save">Sačuvaj projekat</button>
+  <button type="button" id="project-open">Učitaj projekat</button>
+  <input id="project-file" hidden type="file" accept=".json,application/json">
+ </div><small id="project-info" role="status">Fajl .cnc.json čuva slike, raspored i podešavanja na tvom uređaju.</small>`;
+ $('source-mode').closest('label').before(panel);
+ const hint=document.querySelector('.cnc-editor .editor-properties + p');
+ if(hint)hint.textContent=hint.textContent.replace('Crtež se čuva samo dok je stranica otvorena.','Za nastavak rada koristi „Sačuvaj projekat“.');
+ const info=$('project-info'),picker=$('project-file');
+ function encodeSource(){
+  if(!source||$('source-mode').value==='text')return null;
+  const c=document.createElement('canvas');
+  c.width=source.width;c.height=source.height;c.getContext('2d').drawImage(source,0,0);
+  return c.toDataURL('image/png');
+ }
+ $('project-save').onclick=()=>{
+  try{
+   const settings=Object.fromEntries(fields.map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));
+   for(const id of fields){const el=$(id);if(el.type==="number"&&(!Number.isFinite(el.valueAsNumber)||!el.checkValidity()))throw new Error("Proveri polje "+el.parentElement.firstChild.textContent);}
+   const project={format:'CNC Studio',version:1,settings,items:CNCEditor.projectItems(),source:encodeSource(),filename:$('filename').textContent};
+   if(project.source==="data:,"||project.items.some(i=>i.png==="data:,"))throw new Error("Slika je prevelika za čuvanje u ovom pregledaču.");
+   const file=new Blob([JSON.stringify(project)],{type:'application/json'});
+   if(file.size>limit)throw new Error('Projekat je veći od 96 MB. Smanji slike.');
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(file);
+   a.download='CNC-'+new Date().toISOString().slice(0,19).replace(/[T:]/g,'-')+'.cnc.json';
+   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+   info.textContent='Pokrenuto preuzimanje fajla '+a.download;
+  }catch(error){info.textContent='Čuvanje nije uspelo. '+error.message;}
+ };
+ $('project-open').onclick=()=>picker.click();
+ picker.onchange=async()=>{
+  const file=picker.files[0];picker.value='';if(!file)return;
+  if(restoring){info.textContent='Sačekaj da se učitavanje završi.';return;}
+  $('project-open').disabled=true;
+  try{
+   info.textContent='Proveravam projekat…';
+   if(file.size>limit)throw new Error('Maksimalna veličina projekta je 96 MB.');
+   const p=JSON.parse(await file.text());
+   if(p?.format!=='CNC Studio'||p.version!==1||!p.settings||typeof p.filename!=='string')throw new Error('Izaberi CNC Studio projekat verzije 1.');
+   for(const id of fields){
+    const el=$(id),v=p.settings[id];
+    if(el.type==='checkbox'?typeof v!=='boolean':typeof v!=='string')throw new Error('Neispravno polje '+id);
+    if(el.tagName==='SELECT'&&![...el.options].some(o=>o.value===v))throw new Error('Nepoznat izbor za '+id);
+    if(el.type==='number'||el.type==='range'){
+     const check=el.cloneNode();check.value=v;
+     if(check.value!==v||!Number.isFinite(check.valueAsNumber)||!check.checkValidity())throw new Error('Proveri vrednost za '+id);
+    }
+   }
+   let pixels=0;
+   async function decode(url){
+    if(typeof url!=='string'||!url.startsWith('data:image/png;base64,'))throw new Error('Neispravna slika.');
+    const header=atob(url.slice(22,54));
+    if(!header.startsWith('\x89PNG\r\n\x1a\n'))throw new Error('Neispravna PNG slika.');
+    const size=new DataView(Uint8Array.from(header,c=>c.charCodeAt(0)).buffer);
+    const w=size.getUint32(16),h=size.getUint32(20);
+    pixels+=w*h;
+    if(!w||!h||w*h>40000000||pixels>96000000)throw new Error('Slike u projektu su prevelike.');
+    const img=new Image();img.src=url;await img.decode();
+    if(img.naturalWidth!==w||img.naturalHeight!==h)throw new Error("Neispravne dimenzije slike.");
+    const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0);
+    return c;
+   }
+   const image=p.source===null?null:await decode(p.source);
+   const commit=await CNCEditor.prepareProject(p.items,decode);
+   if(!window.confirm('Učitavanje će zameniti trenutni crtež i podešavanja. Nastavi?')){
+    info.textContent='Trenutni projekat je zadržan.';return;
+   }
+   restoring=true;
+   gcodeFile=null;$('gcode-file').value='';
+   $('source-mode').value=p.settings['source-mode'];
+   $('source-mode').dispatchEvent(new Event('change'));
+   for(const id of fields){
+    const el=$(id);el[el.type==='checkbox'?'checked':'value']=p.settings[id];
+   }
+   source=image;$('filename').textContent=p.filename;
+   commit();
+   $('text-input').dispatchEvent(new Event('input'));loadTextFont();
+   $('editor-note').textContent='Projekat je učitan. Izaberi element za uređivanje.';
+   info.textContent='Učitano: '+file.name+' · Proveri dimenzije, grejanje i brzinu pre sečenja.';
+   restoring=false;updateUrl();
+  }catch(error){info.textContent='Učitavanje nije uspelo. '+error.message;}
+  finally{restoring=false;$('project-open').disabled=false;}
+ };
+}
+setupProjects();
 textPreview();loadTextFont();restoreFromUrl();
 $('progress').addEventListener('input',draw);$('show-image').addEventListener('change',draw);
 $('confirm').addEventListener('change',()=>{$('download').disabled=!result||!$('confirm').checked;});
@@ -324,7 +414,3 @@ for(const id of ['editor-add','editor-image-add'])$(id).addEventListener('click'
  document.addEventListener('cnc-editor-change',()=>{invalidate();scheduleGenerate();});
  draw();
 })();
-
-
-
-

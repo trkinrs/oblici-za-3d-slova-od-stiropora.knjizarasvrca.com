@@ -33,7 +33,9 @@ function itemHit(editor_item,editor_point){
  const editor_x=editor_dx*Math.cos(editor_radians)-editor_dy*Math.sin(editor_radians)+editor_item.w/2;
  const editor_y=editor_dx*Math.sin(editor_radians)+editor_dy*Math.cos(editor_radians)+editor_item.h/2;
  if(editor_item.kind==='frame')return editor_x>=-8&&editor_x<=editor_item.w+8&&editor_y>=-8&&editor_y<=editor_item.h+8&&Math.min(Math.abs(editor_x),Math.abs(editor_y),Math.abs(editor_x-editor_item.w),Math.abs(editor_y-editor_item.h))<=8;
- return editor_x>=0&&editor_x<=editor_item.w&&editor_y>=0&&editor_y<=editor_item.h;
+ if(editor_x<0||editor_y<0||editor_x>=editor_item.w||editor_y>=editor_item.h)return false;
+ const img=editor_item.image;
+ return !img||img.getContext('2d').getImageData(Math.floor(editor_x*img.width/editor_item.w),Math.floor(editor_y*img.height/editor_item.h),1,1).data[3]>=128;
 }
 function draw(){g.clearRect(0,0,1000,700);paint(g);const e=items[selected];if(e){g.strokeStyle='#e56740';g.lineWidth=2;g.setLineDash([8,5]);const editor_bounds=itemBounds(e);g.strokeRect(editor_bounds.x,editor_bounds.y,editor_bounds.w,editor_bounds.h);g.setLineDash([]);g.fillStyle='#e56740';g.fillRect(editor_bounds.x+editor_bounds.w-7,editor_bounds.y+editor_bounds.h-7,14,14);}else if(!items.length){g.fillStyle='#64756b';g.font='22px sans-serif';g.textAlign='center';g.fillText('Dodaj trenutni oblik, pa postolje.',500,340);}
  $('editor-list').replaceChildren();items.forEach((e,i)=>{const o=document.createElement('option');o.value=i;o.textContent=e.name;$('editor-list').append(o);});$('editor-list').value=selected;
@@ -45,9 +47,9 @@ function draw(){g.clearRect(0,0,1000,700);paint(g);const e=items[selected];if(e)
 }
 function add(e){if(items.length>=30)throw new Error('Najviše 30 elemenata u editoru.');items.push(e);selected=items.length-1;$('editor-use').checked=true;draw();change();}
 function constrain(editor_item){
- editor_item.w=Math.max(1,Math.min(980,editor_item.w));editor_item.h=Math.max(1,Math.min(680,editor_item.h));
+ editor_item.w=Math.max(1,Math.min(1000,editor_item.w));editor_item.h=Math.max(1,Math.min(700,editor_item.h));
  let editor_bounds=itemBounds(editor_item);
- const editor_fit=Math.min(1,980/editor_bounds.w,680/editor_bounds.h);
+ const editor_fit=Math.min(1,1000/editor_bounds.w,700/editor_bounds.h);
  if(editor_fit<1){editor_item.w*=editor_fit;editor_item.h*=editor_fit;editor_bounds=itemBounds(editor_item);}
  editor_item.x+=Math.max(0,Math.min(1000-editor_bounds.w,editor_bounds.x))-editor_bounds.x;
  editor_item.y+=Math.max(0,Math.min(700-editor_bounds.h,editor_bounds.y))-editor_bounds.y;
@@ -57,6 +59,17 @@ $('editor-rect').addEventListener('click',()=>shape('rect'));$('editor-ellipse')
 $('editor-list').addEventListener('change',()=>{const editor_selection=Number($('editor-list').value);cancelCut();selected=editor_selection;draw();});
 $('editor-delete').addEventListener('click',()=>{if(selected<0)return;cancelCut();items.splice(selected,1);selected=items.length-1;draw();change();});
 $('editor-duplicate').addEventListener('click',()=>{try{const e=items[selected];if(!e)return;const copy={...e,x:e.x+30,y:e.y+30,name:e.name+' · kopija'};constrain(copy);add(copy);}catch(e){$('editor-note').textContent=e.message;}});
+const deleteButton=$('editor-delete');
+deleteButton.setAttribute('aria-keyshortcuts','Delete');
+deleteButton.title='Obriši izabrani element (Del)';
+document.addEventListener('keydown',event=>{
+ if(event.key!=='Delete'||event.defaultPrevented||event.repeat||event.isComposing||
+    event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||drag||selected<0)return;
+ const target=event.target;
+ if(target.isContentEditable||target.closest?.('input, textarea, select, [role="textbox"]'))return;
+ event.preventDefault();
+ deleteButton.click();
+});
 // Split foreground pixels into four-connected components, keeping holes transparent.
 // Deterministic order (scan order), so a shared link can pick the same part again.
 function splitImage(image,max){
@@ -98,9 +111,93 @@ function rotateSelected(editor_angle){
 $('editor-angle').addEventListener('change',()=>rotateSelected(Number($('editor-angle').value)));
 $('editor-rotate-left').addEventListener('click',()=>rotateSelected((items[selected]?.angle||0)-90));
 $('editor-rotate-right').addEventListener('click',()=>rotateSelected((items[selected]?.angle||0)+90));
+// Selection is a temporary overlay. Only the selected artwork goes into the mask.
+const mergeButton=document.createElement('button');
+mergeButton.type='button';
+mergeButton.id='editor-merge';
+mergeButton.textContent='Spoji elemente';
+mergeButton.setAttribute('aria-pressed','false');
+$('editor-frame').after(mergeButton);
+canvas.style.touchAction='none';
+let selection=null;
+function endSelection(message){
+ selection=null;
+ mergeButton.textContent='Spoji elemente';
+ mergeButton.setAttribute('aria-pressed','false');
+ if(message)$('editor-note').textContent=message;
+}
+mergeButton.addEventListener('click',()=>{
+ const active=cut_mode==='merge';
+ cancelCut();
+ if(active)return;
+ cut_mode='merge';
+ mergeButton.textContent='Otkaži spajanje';
+ mergeButton.setAttribute('aria-pressed','true');
+ canvas.style.cursor='crosshair';
+ $('editor-note').textContent='Prevuci mišem ili prstom okvir oko najmanje dva cela oblika. Pusti za spajanje. Prazni okviri za rez ostaju odvojeni.';
+ canvas.focus({preventScroll:true});
+});
+function selectedShapes(p){
+ const x=Math.min(selection.x,p.x),y=Math.min(selection.y,p.y);
+ const right=Math.max(selection.x,p.x),bottom=Math.max(selection.y,p.y);
+ const shapes=items.filter(item=>{
+  if(item.kind==='frame')return false;
+  const b=itemBounds(item);
+  return b.x>=x-2&&b.y>=y-2&&b.x+b.w<=right+2&&b.y+b.h<=bottom+2;
+ });
+ return {shapes,x,y,w:right-x,h:bottom-y};
+}
+function previewSelection(p){
+ const {shapes,x,y,w,h}=selectedShapes(p);
+ draw();g.save();
+ g.fillStyle='rgba(0,132,120,.13)';g.fillRect(x,y,w,h);
+ g.strokeStyle='#00786f';g.lineWidth=3;
+ for(const item of shapes){
+  const b=itemBounds(item);g.strokeRect(b.x,b.y,b.w,b.h);
+ }
+ g.setLineDash([9,5]);g.strokeRect(x,y,w,h);g.restore();
+ $('editor-note').textContent='Izabrano elemenata: '+shapes.length+' · Pusti za spajanje, Esc za otkazivanje.';
+}
+function mergeShapes(p){
+ const {shapes}=selectedShapes(p);
+ selection=null;
+ if(shapes.length<2){
+  draw();$('editor-note').textContent='Obuhvati najmanje dva cela oblika. Prevuci ponovo ili otkaži spajanje.';return;
+ }
+ const bounds=shapes.map(itemBounds);
+ const x=Math.floor(Math.min(...bounds.map(b=>b.x))),y=Math.floor(Math.min(...bounds.map(b=>b.y)));
+ const w=Math.ceil(Math.max(...bounds.map(b=>b.x+b.w)))-x;
+ const h=Math.ceil(Math.max(...bounds.map(b=>b.y+b.h)))-y;
+ // Match render() resolution so joining doesn't downsample the cut.
+ const image=document.createElement('canvas');image.width=2*w;image.height=2*h;
+ const ctx=image.getContext('2d');ctx.scale(2,2);ctx.translate(-x,-y);
+ for(const item of shapes)paintItem(ctx,item);
+ const rest=items.filter(item=>!shapes.includes(item));
+ items.splice(0,items.length,...rest,{image,x,y,w,h,angle:0,name:'Spojeni elementi ('+shapes.length+')'});
+ selected=items.length-1;$('editor-use').checked=true;
+ cancelCut();change();
+ $('editor-note').textContent='Spojeno elemenata: '+shapes.length+'. Pomeri ili rotiraj kao celinu. Razmaci ostaju prazni pri sečenju.';
+}
+canvas.addEventListener('pointerup',event=>{
+ if(selection?.id===event.pointerId)mergeShapes(point(event));
+});
+for(const type of ['pointercancel','lostpointercapture'])canvas.addEventListener(type,event=>{
+ if(selection?.id===event.pointerId)cancelCut();
+});
+
 function point(event){const r=canvas.getBoundingClientRect();return {x:(event.clientX-r.left)*1000/r.width,y:(event.clientY-r.top)*700/r.height};}
-canvas.addEventListener('pointerdown',event=>{const p=point(event);if(cut_mode){try{cutSelected(p);}catch(editor_error){$('editor-note').textContent=editor_error.message;}return;}const current=items[selected];if(current&&Math.hypot(p.x-itemBounds(current).x-itemBounds(current).w,p.y-itemBounds(current).y-itemBounds(current).h)<22){drag={mode:'resize',p,initial:{...current}};}else{selected=items.findLastIndex(editor_item=>itemHit(editor_item,p));drag=selected<0?null:{mode:'move',p,initial:{...items[selected]}};}if(drag){canvas.setPointerCapture(event.pointerId);document.dispatchEvent(new Event('cnc-editor-drag-start'));}draw();});
-canvas.addEventListener('pointermove',event=>{if(cut_mode){draw();const editor_point=point(event);g.strokeStyle='#c33';g.lineWidth=1;g.setLineDash([6,4]);g.beginPath();if(cut_mode==='horizontal'){g.moveTo(0,editor_point.y);g.lineTo(1000,editor_point.y);}else{g.moveTo(editor_point.x,0);g.lineTo(editor_point.x,700);}g.stroke();g.setLineDash([]);return;}if(!drag)return;const p=point(event),e=items[selected],dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.mode==='move'){e.x=drag.initial.x+dx;e.y=drag.initial.y+dy;}else{e.w=drag.initial.w+dx;e.h=drag.initial.h+dy;}constrain(e);draw();});
+canvas.addEventListener('pointerdown',event=>{const p=point(event);
+ if(cut_mode==='merge'){
+  if(!selection&&event.button===0){selection={...p,id:event.pointerId};canvas.setPointerCapture(event.pointerId);previewSelection(p);}
+  return;
+ }
+ if(cut_mode){try{cutSelected(p);}catch(editor_error){$('editor-note').textContent=editor_error.message;}return;}const current=items[selected];if(current&&Math.hypot(p.x-itemBounds(current).x-itemBounds(current).w,p.y-itemBounds(current).y-itemBounds(current).h)<22){drag={mode:'resize',p,initial:{...current}};}else{selected=items.findLastIndex(editor_item=>itemHit(editor_item,p));drag=selected<0?null:{mode:'move',p,initial:{...items[selected]}};}if(drag){canvas.setPointerCapture(event.pointerId);document.dispatchEvent(new Event('cnc-editor-drag-start'));}draw();});
+canvas.addEventListener('pointermove',event=>{
+ if(cut_mode==='merge'){
+  if(selection?.id===event.pointerId)previewSelection(point(event));
+  return;
+ }
+ if(cut_mode){draw();const editor_point=point(event);g.strokeStyle='#c33';g.lineWidth=1;g.setLineDash([6,4]);g.beginPath();if(cut_mode==='horizontal'){g.moveTo(0,editor_point.y);g.lineTo(1000,editor_point.y);}else{g.moveTo(editor_point.x,0);g.lineTo(editor_point.x,700);}g.stroke();g.setLineDash([]);return;}if(!drag)return;const p=point(event),e=items[selected],dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.mode==='move'){e.x=drag.initial.x+dx;e.y=drag.initial.y+dy;}else{e.w=drag.initial.w+dx;e.h=drag.initial.h+dy;}constrain(e);draw();});
 function finish(){if(drag){drag=null;change();}}canvas.addEventListener('pointerup',finish);canvas.addEventListener('pointercancel',finish);canvas.addEventListener('lostpointercapture',finish);
 canvas.addEventListener('keydown',event=>{if(event.key==='Escape'){cancelCut();return;}const e=items[selected];if(!e)return;const d=event.shiftKey?10:1;if(event.key==='ArrowLeft')e.x-=d;else if(event.key==='ArrowRight')e.x+=d;else if(event.key==='ArrowUp')e.y-=d;else if(event.key==='ArrowDown')e.y+=d;else return;event.preventDefault();constrain(e);draw();change();});
 const fontString=value=>{const [weight,family]=value.split('|');return weight+' 720px '+family;};
@@ -128,9 +225,10 @@ function cropImage(editor_image,editor_x,editor_y,editor_width,editor_height){
  return editor_canvas;
 }
 function cutWidth(){return Math.max(1,Math.ceil(2000/Number($('resolution').value||1280)));}
-function cancelCut(){cut_mode=null;canvas.style.cursor='move';$('editor-cut-cancel').hidden=true;draw();}
+function cancelCut(){if(cut_mode==='merge')endSelection('Spajanje je otkazano.');cut_mode=null;canvas.style.cursor='move';$('editor-cut-cancel').hidden=true;draw();}
 function startCut(editor_axis){
  const editor_item=items[selected];if(!editor_item||editor_item.kind==='frame')return;
+ if(cut_mode==='merge')cancelCut();
  cut_mode=editor_axis;canvas.style.cursor='crosshair';$('editor-cut-cancel').hidden=false;
  $('editor-note').textContent='Klikni na mesto '+(editor_axis==='horizontal'?'horizontalnog':'vertikalnog')+' reza na izabranom delu. Esc otkazuje rez. Rez uklanja usku traku prema rezoluciji obrade.';
  canvas.focus();
@@ -180,6 +278,28 @@ addLetters(text,fontValue,spacing){const font=fontString(fontValue);
  const added=entries.map(e=>{const image=letterImage(e.letter,font);return {image,name:'Slovo '+e.letter,recipe:{k:'l',c:e.letter,f:fontValue},x:100+(e.left-minX)*factor,y:80+(e.top-minY)*factor,w:image.width*factor,h:image.height*factor};});
  items.push(...added);selected=items.length-1;$('editor-use').checked=true;draw();change();
 },addImage(image,name,recipe=null){const snapshot=document.createElement('canvas');snapshot.width=image.width;snapshot.height=image.height;snapshot.getContext('2d').drawImage(image,0,0);const factor=Math.min(600/image.width,400/image.height);add({image:snapshot,name:name||'Oblik',recipe,x:200+(items.length%6)*30,y:80+(items.length%6)*30,w:image.width*factor,h:image.height*factor});},render(){if(!items.length)throw new Error('Dodaj bar jedan element u editor.');const c=document.createElement('canvas');c.width=2000;c.height=1400;const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);paint(ctx,2,true);return c;},
+// Local projects include the actual pixels, even when no URL recipe exists.
+projectItems(){
+ return items.map(({kind,name,x,y,w,h,angle=0,image})=>({
+  kind:image?'image':kind,name,x,y,w,h,angle,png:image?.toDataURL('image/png')
+ }));
+},
+async prepareProject(list,decode){
+ if(!Array.isArray(list)||list.length>30)throw new Error('Neispravan spisak elemenata.');
+ const next=[];
+ for(const {kind,name,x,y,w,h,angle,png} of list){
+  if(!['image','rect','ellipse','frame'].includes(kind)||typeof name!=='string'||
+    ![x,y,w,h,angle].every(Number.isFinite)||w<=0||h<=0||w>1001||h>1001||
+    Math.abs(x)>2000||Math.abs(y)>2000)throw new Error('Neispravan element projekta.');
+  const item={kind,name,x,y,w,h,angle};
+  if(kind==='image')item.image=await decode(png);
+  next.push(item);
+ }
+ // Apply only after the entire file has been validated and decoded.
+ return ()=>{
+  drag=null;items.splice(0,items.length,...next);selected=-1;cancelCut();change();
+ };
+},
 // Layout for a shared link: [code|recipe, x, y, w, h]. Uploaded images have no recipe and are skipped.
 serialize(){let skipped=0;const list=[];for(const e of items){const box=[e.x,e.y,e.w,e.h].map(v=>Math.round(v));if(!e.image)list.push([e.kind==='ellipse'?'o':e.kind==='frame'?'f':'r',...box,e.angle||0]);else if(e.recipe)list.push([e.recipe,...box,e.angle||0]);else skipped++;}return {list,skipped};},
 async restore(list,build){
@@ -196,4 +316,3 @@ async restore(list,build){
 }};
 draw();
 })();
-
