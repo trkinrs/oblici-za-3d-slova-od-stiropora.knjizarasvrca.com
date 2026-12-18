@@ -63,50 +63,27 @@ function status(message,error=false){$('status').textContent=message;$('status')
 function scheduleGenerate(){clearTimeout(autoTimer);if(!$('auto-generate').checked||(!source&&$('source-mode').value!=='text'&&!$('editor-use').checked))return;autoTimer=setTimeout(()=>{$('generate').click();},500);}
 function clearGcode(){stopGcode();gcodePoints=[];gcodeBounds=null;$('gcode-play').disabled=true;$('gcode-step').disabled=true;$('gcode-position').textContent='Generiši putanju ili učitaj .gcode fajl za pregled.';$('gcode-preview').getContext('2d').clearRect(0,0,1100,500);}
 function setupCosts(){
- const prices=JSON.parse($('cnc-prices')?.textContent||'{}');
- const glue=prices.lepljenje||{standardna:2000,vodootporna:3000};
+ const prices=JSON.parse($('cnc-prices').textContent);
  const panel=document.createElement('section');
  panel.className='cnc-preview';
  panel.id='cnc-costs';
- const inputs=[
-  ['meters','Dužina LED trake (m)',0],
-  ['rate','LED traka (din/m)',800],
-  ['controller','Kontroler (din)',2000],
-  ['supply','Ispravljač (din)',1000],
-  ['glue','Lepljenje dioda (din)',glue.standardna]
- ];
+ const fmt=new Intl.NumberFormat('sr-Latn-RS',{maximumFractionDigits:2});
+ const money=n=>fmt.format(n)+' din';
  panel.innerHTML=`
- <header><h2>Procena cene</h2></header>
- <label class="check"><input id="cost-auto" type="checkbox" checked> Proceni dužinu po konturama</label>
- <small id="cost-help"></small>
+ <header><h2>Procena cene · LED 24 V</h2></header>
  <label class="check"><input id="cost-cob" type="checkbox"> COB traka (inače obična)</label>
  <label class="check"><input id="cost-water" type="checkbox"> Vodootporna traka</label>
  <label>Boja svetla <select id="cost-color" style="padding:8px;font-size:16px">
  <option value="bela">Bela</option><option value="zuta">Žuta</option><option value="rgb">RGB</option>
  </select></label>
- <p id="cost-note"></p>
- <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,136px),1fr));gap:12px;margin:18px 0">
- ${inputs.map(([id,label,value])=>`<label style="display:grid;align-content:end;gap:5px;font-size:14px">${label}<input style="width:100%;min-width:0;padding:9px;border:1px solid #b7c9c0;border-radius:8px;color:inherit;font-size:16px" id="cost-${id}" type="number" inputmode="decimal" required min="0" max="10000000" step="0.01" value="${value}"></label>`).join('')}
- </div>
- <div>Sečenje stiropora · 1.000 din</div>
- <label class="check"><input id="cost-xps" type="checkbox"> Stirodur (+500 din)</label>
- <div style="background:#183d38;color:white;padding:16px;border-radius:12px;margin:12px 0;overflow-wrap:anywhere">
- <div id="cost-detail" style="font-size:14px"></div>
- <output id="cost-total" aria-live="polite" style="display:block;font-size:24px;font-weight:700;margin-top:4px"></output></div>
- <small>Fiksne stavke se računaju jednom za ceo projekat. Za ručni unos metraže isključi procenu. Za stavke koje već imaš unesi 0.</small>`;
+
+ <label class="check"><input id="cost-xps" type="checkbox"> Stirodur (+${money(prices.stirodur)})</label>
+ <div id="cost-detail" style="margin-top:14px"></div>
+ <output id="cost-total" aria-live="polite" style="display:block;background:#183d38;color:white;padding:14px;border-radius:12px;margin:12px 0;font-size:22px;font-weight:700"></output>
+ <small>Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small>`;
  $('stats').after(panel);
  const field=id=>$('cost-'+id);
- const fmt=new Intl.NumberFormat('sr-Latn-RS',{maximumFractionDigits:2});
- const money=n=>fmt.format(n)+' din';
- field('note').textContent='Lepljenje standardne trake košta '+money(glue.standardna)+', a vodootporne '+money(glue.vodootporna)+' jer svaki spoj zahteva pažljiviju izradu i zaštitu od vlage.';
- function applyPrices(){
-  const type=field('cob').checked?'cob':'obicna';
-  const protection=field('water').checked?'vodootporna':'standardna';
-  field('rate').value=prices[type]?.[protection]?.[field('color').value]??800;
-  field('glue').value=glue[protection];
- }
- applyPrices();
- let previous,estimate=null,manual='0';
+ let previous,estimate=null;
  function refresh(){
   if(previous!==result){
    previous=result;estimate=null;
@@ -116,52 +93,54 @@ function setupCosts(){
      const a=result.moves[i-1],b=result.moves[i];
      if(b.type==='contour')mm+=Math.hypot(b.x-a.x,b.y-a.y);
     }
-    estimate=Math.round(mm/10)/100;
+    estimate=Math.ceil(mm/10-1e-9)/100;
    }
   }
-  const auto=field('auto').checked,m=field('meters');
-  m.disabled=auto;
-  if(auto)m.value=estimate??'';
-  field('help').textContent=auto?'Dužina prati spoljne i unutrašnje konture svih kopija, bez okvira za pakovanje i prelaza žice.':'Unesi ukupnu dužinu za sve delove reklame.';
+
   const detail=field('detail'),total=field('total');
-  detail.textContent='';
-  if(inputs.some(([id])=>!field(id).checkValidity())){
-   total.textContent='Proveri unete iznose i dužinu.';return;
+  detail.replaceChildren();
+  if(!estimate){
+   total.textContent='Generiši putanju za obračun cene.';
+   return;
   }
-  const value=id=>field(id).valueAsNumber;
-  const fixed=1000+(field('xps').checked?500:0)+value('controller')+value('supply')+value('glue');
-  if(auto&&estimate===null){
-   detail.textContent='Fiksno '+money(fixed);
-   total.textContent='Generiši putanju ili unesi dužinu ručno.';return;
+  const {cob,water,color,xps}=read();
+  const rate=prices[cob?'cob':'obicna'][water?'vodootporna':'standardna'][color];
+  const watts=prices.vati_po_metru[color];
+  const power=estimate*watts;
+  const required=Math.ceil(power*(100+prices.rezerva_procenat)/100-1e-9);
+  const supplies=prices.napajanja;
+  const largest=supplies[supplies.length-1];
+  const count=Math.ceil(required/largest.w);
+  const last=supplies.find(item=>item.w>=required-(count-1)*largest.w);
+  let sum=0;
+  function row(label,cost){
+   const line=document.createElement('div'),name=document.createElement('span'),amount=document.createElement('strong');
+   line.style.cssText='display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #ddd';
+   amount.style.whiteSpace='nowrap';
+   name.textContent=label;
+   amount.textContent=(sum?'+ ':'')+money(cost);
+   line.append(name,amount);detail.append(line);sum+=cost;
   }
-  const led=Math.round(value('meters')*value('rate')*100)/100;
-  detail.textContent='LED traka '+money(led)+' + fiksno '+money(fixed);
-  total.textContent='Ukupno '+money(fixed+led);
+  row('Sečenje stiropora',prices.secenje);
+  if(xps)row('Stirodur',prices.stirodur);
+  row('Izrada suženog oblika',prices.distancer);
+  row('Lemljenje i lepljenje dioda',prices.lepljenje[water?'vodootporna':'standardna']);
+  row('Traka '+fmt.format(estimate)+' m × '+money(rate)+'/m · '+watts+' W/m',Math.round(estimate*rate*100)/100);
+  const units=count>1?(count-1)+' × '+largest.w+' W + ':'';
+  row((water?'Vodootporno napajanje':'Napajanje')+' 24 V · '+units+last.w+' W',
+   ((count-1)*largest.din+last.din)*(water?prices.vodootporno_napajanje_faktor:1));
+  if(color==='rgb')row('RGB kontroler 24 V',prices.rgb_kontroler);
+  detail.append('Snaga trake '+fmt.format(power)+' W · sa rezervom '+required+' W'+(count>1?' · procena za odvojene segmente':''));
+  total.textContent='Ukupno '+money(sum);
  }
- panel.addEventListener('input',e=>{
-  if(['cob','water','color'].some(id=>e.target===field(id)))applyPrices();
-  if(e.target===field('auto')&&!e.target.checked)field('meters').value=manual==='0'&&estimate!==null?estimate:manual;
-  if(!field('auto').checked)manual=field('meters').value;
-  refresh();
- });
+ panel.addEventListener('input',refresh);
  function read(){
-  if(inputs.some(([id])=>!field(id).checkValidity()))throw new Error('Proveri procenu cene.');
-  return {cob:field('cob').checked,water:field('water').checked,color:field('color').value,
-   auto:field('auto').checked,xps:field('xps').checked,...Object.fromEntries(inputs.map(([id])=>[id,field(id).valueAsNumber||0]))};
+  return {cob:field('cob').checked,water:field('water').checked,color:field('color').value,xps:field('xps').checked};
  }
  function restore(data){
-  field('auto').checked=data?.auto!==false;field('xps').checked=data?.xps===true;
-  field('cob').checked=data?.cob===true;
-  field('water').checked=data?.water===true;
+  for(const key of ['cob','water','xps'])field(key).checked=data?.[key]===true;
   field('color').value=['bela','zuta','rgb'].includes(data?.color)?data.color:'bela';
-  applyPrices();
-  for(const [id,,fallback] of inputs){
-   if(id==='glue'&&data?.water===undefined&&data?.glue===1000)continue;
-   if((id==='glue'||id==='rate')&&!Number.isFinite(data?.[id]))continue;
-   const v=data?.[id];
-   field(id).value=Number.isFinite(v)&&v>=0&&v<=1e7?v:fallback;
-  }
-  manual=field('meters').value;refresh();
+  refresh();
  }
  refresh();
  return {refresh,read,restore};

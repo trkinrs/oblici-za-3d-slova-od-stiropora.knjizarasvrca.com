@@ -27,3 +27,10 @@
 @media(max-width:560px){.cost-steps li{grid-template-columns:45px 1fr;gap:6px 10px}.cost-steps li>strong{grid-column:2;font-size:20px}.cost-toggle{display:flex}}
 @keyframes cost-in{from{opacity:0;transform:translateY(12px);background:rgba(236,91,56,.18)}to{opacity:1;transform:none;background:transparent}}.cost:has(#cost-finish:checked) li.only-finish{animation:cost-in .5s ease both}.cost:has(#cost-finish:checked) li.only-finish:nth-child(6){animation-delay:.1s}.cost:has(#cost-finish:checked) li.only-finish:nth-child(7){animation-delay:.2s}.cost:has(#cost-finish:checked) .cost-total strong{animation:cost-in .5s ease both}
 @media(min-width:901px){.cost:has(#cost-finish:checked) .cost-steps{margin-left:-38.89%;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(3,auto);grid-auto-flow:column;column-gap:50px}.cost:has(#cost-finish:checked) .cost-steps li{grid-template-columns:55px 1fr auto}}
+
+.cost .only-led,.cost .both-options{display:none}
+.cost:has(#cost-led:checked) li.only-led{display:grid}
+.cost:has(#cost-led:checked) .cost-total strong{display:none}
+.cost:has(#cost-led:checked):not(:has(#cost-finish:checked)) strong.only-led,
+.cost:has(#cost-led:checked):has(#cost-finish:checked) strong.both-options{display:inline}
+.cost:has(#cost-led:checked):has(#cost-finish:checked) .cost-steps{grid-template-rows:repeat(4,auto)}
