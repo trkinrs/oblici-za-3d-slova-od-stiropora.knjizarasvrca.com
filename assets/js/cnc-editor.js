@@ -117,7 +117,7 @@ mergeButton.type='button';
 mergeButton.id='editor-merge';
 mergeButton.textContent='Spoji elemente';
 mergeButton.setAttribute('aria-pressed','false');
-$('editor-frame').after(mergeButton);
+$('editor-list').closest('.editor-properties').append(mergeButton);
 canvas.style.touchAction='none';
 let selection=null;
 function endSelection(message){
