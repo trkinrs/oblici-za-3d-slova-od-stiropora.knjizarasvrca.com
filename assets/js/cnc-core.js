@@ -93,7 +93,7 @@ function nearestConnections(contours,origin,at,horizontalCandidates){
 
 
 function repeatOnSheet(part,options){
- const sizes={'1000x500':[1000,500],'1200x600':[1200,600]};
+ const sizes={'1000x500':[1000,500],'1250x600':[1250,600]};
  if(!options.sheet||options.sheet==='none')return part;
  if(!sizes[options.sheet])fail('Nepoznata veličina ploče.');
  const [sheetWidth,sheetHeight]=sizes[options.sheet],copies=Number(options.copies),gap=Number(options.copyGap);
