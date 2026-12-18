@@ -2,12 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id), canvas=$('preview'),ctx=canvas.getContext('2d');
 let source=null,result=null,raster=null,loadVersion=0,outlineNote="",autoTimer=null,gcodePoints=[],gcodeBounds=null,gcodeFile=null,playFrame=null;
-$('width').closest('.cnc-fields').insertAdjacentHTML('afterend',`
- <label class="check"><input type="checkbox" id="spacer"> Generiši distancer</label>
- <div id="spacer-settings" hidden>
-  <label>Uvlačenje (mm)<input type="number" id="inset" min="0.01" step="any" required value="10"></label>
-  <small>Širina iznad važi za prednji oblik. Uvlačenje se meri od svake ivice, uključujući otvore. Tanki delovi mogu nestati ili se razdvojiti. Putanja je samo za distancer. Za prednji oblik isključi opciju i generiši zaseban fajl.</small>
- </div>`);
+
 
 // Squared Euclidean distance to background. Vertical sweep followed by
 // the lower envelope of row parabolas, including a white border at the crop.
@@ -70,8 +65,18 @@ function setupCosts(){
  const fmt=new Intl.NumberFormat('sr-Latn-RS',{maximumFractionDigits:2});
  const money=n=>fmt.format(n)+' din';
  panel.innerHTML=`
- <header><h2>Procena cene · LED 24 V</h2></header>
+ <header><h2>Procena cene</h2></header>
  <div class="cost-body-inner">
+ <div class="cost-options">
+ <label class="check"><input id="cost-finish" type="checkbox"> Šmirglanje i farbanje (+${money(prices.zavrsna_obrada)})</label>
+ <label class="check"><input id="cost-led" type="checkbox"> Postavi LED traku na distancer – sužen oblik</label>
+ </div>
+ <div id="cost-led-options" hidden>
+ <label class="check"><input type="checkbox" id="spacer"> Generiši distancer</label>
+ <div id="spacer-settings" hidden>
+  <label>Uvlačenje (mm)<input type="number" id="inset" min="0.01" step="any" required value="10"></label>
+  <small>Širina oblika u koraku 03 važi za prednji oblik. Uvlačenje se meri od svake ivice, uključujući otvore. Tanki delovi mogu nestati ili se razdvojiti. Putanja je samo za distancer. Za prednji oblik isključi opciju i generiši zaseban fajl.</small>
+ </div>
  <div class="cost-options">
  <label class="check"><input id="cost-cob" type="checkbox"> COB traka</label>
  <label class="check"><input id="cost-water" type="checkbox"> Vodootporna traka</label>
@@ -81,12 +86,13 @@ function setupCosts(){
  <label class="check"><input name="cost-color" type="radio" value="zuta"> Žuta</label>
  <label class="check"><input name="cost-color" type="radio" value="rgb"> RGB</label>
  </div>
- <label class="check"><input id="cost-xps" type="checkbox"> Stirodur (+${money(prices.stirodur)})</label>
- <label class="check"><input id="cost-finish" type="checkbox"> Šmirglanje i farbanje (+${money(prices.zavrsna_obrada)})</label>
+
+
+ </div>
  </div>
  <div id="cost-detail" style="margin-top:14px"></div>
  <output id="cost-total" aria-live="polite" style="display:block;background:#183d38;color:white;padding:14px;border-radius:12px;margin:12px 0;font-size:22px;font-weight:700"></output>
- <small>Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small></div>`;
+ <small id="cost-note" hidden>Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small></div>`;
  $('stats').after(panel);
  const field=id=>$('cost-'+id);
  let previous,estimate=null;
@@ -105,19 +111,9 @@ function setupCosts(){
 
   const detail=field('detail'),total=field('total');
   detail.replaceChildren();
-  if(!estimate){
-   total.textContent='Generiši putanju za obračun cene.';
-   return;
-  }
-  const {cob,water,color,xps,finish}=read();
-  const rate=prices[cob?'cob':'obicna'][water?'vodootporna':'standardna'][color];
-  const watts=prices.vati_po_metru[color];
-  const power=estimate*watts;
-  const required=Math.ceil(power*(100+prices.rezerva_procenat)/100-1e-9);
-  const supplies=prices.napajanja;
-  const largest=supplies[supplies.length-1];
-  const count=Math.ceil(required/largest.w);
-  const last=supplies.find(item=>item.w>=required-(count-1)*largest.w);
+  const {cob,water,color,led,finish}=read();
+  field('led-options').hidden=field('note').hidden=!led;
+  $('spacer-settings').hidden=!$('spacer').checked;
   let sum=0;
   function row(label,cost){
    const line=document.createElement('div'),name=document.createElement('span'),amount=document.createElement('strong');
@@ -127,11 +123,21 @@ function setupCosts(){
    amount.textContent=(sum?'+ ':'')+money(cost);
    line.append(name,amount);detail.append(line);sum+=cost;
   }
-  row('Sečenje stiropora',prices.secenje);
-  if(xps)row('Stirodur',prices.stirodur);
+  if($('bed').value==='1250x600')row('Sečenje stirodura',prices.stirodur);
+  else row('Sečenje stiropora',prices.secenje);
   if(finish)row('Šmirglanje i farbanje',prices.zavrsna_obrada);
-  row('Izrada suženog oblika',prices.distancer);
+  if(!led){total.textContent='Ukupno '+money(sum);return;}
+  row('Izrada suženog oblika od stiropora',prices.distancer);
   row('Lemljenje i lepljenje dioda',prices.lepljenje[water?'vodootporna':'standardna']);
+  if(!estimate){total.textContent='Fiksno '+money(sum)+' · Generiši putanju za ukupnu cenu.';return;}
+  const rate=prices[cob?'cob':'obicna'][water?'vodootporna':'standardna'][color];
+  const watts=prices.vati_po_metru[color];
+  const power=estimate*watts;
+  const required=Math.ceil(power*(100+prices.rezerva_procenat)/100-1e-9);
+  const supplies=prices.napajanja;
+  const largest=supplies[supplies.length-1];
+  const count=Math.ceil(required/largest.w);
+  const last=supplies.find(item=>item.w>=required-(count-1)*largest.w);
   row('Traka '+fmt.format(estimate)+' m × '+money(rate)+'/m · '+watts+' W/m',Math.round(estimate*rate*100)/100);
   const units=count>1?(count-1)+' × '+largest.w+' W + ':'';
   row((water?'Vodootporno napajanje':'Napajanje')+' 24 V · '+units+last.w+' W',
@@ -140,12 +146,18 @@ function setupCosts(){
   detail.append('Snaga trake '+fmt.format(power)+' W · sa rezervom '+required+' W'+(count>1?' · procena za odvojene segmente':''));
   total.textContent='Ukupno '+money(sum);
  }
+ field('led').addEventListener('input',()=>{
+  if(!field('led').checked&&$('spacer').checked){
+   $('spacer').checked=false;
+   $('spacer').dispatchEvent(new Event('input'));
+  }
+ });
  panel.addEventListener('input',()=>{refresh();updateUrl();});
  function read(){
-  return {cob:field('cob').checked,water:field('water').checked,finish:field('finish').checked,color:panel.querySelector('input[name=cost-color]:checked').value,xps:field('xps').checked};
+  return {cob:field('cob').checked,water:field('water').checked,finish:field('finish').checked,color:panel.querySelector('input[name=cost-color]:checked').value,led:field('led').checked};
  }
  function restore(data){
-  for(const key of ['cob','water','xps','finish'])field(key).checked=data?.[key]===true;
+  for(const key of ['cob','water','led','finish'])field(key).checked=data?.[key]===true;
   const color=['bela','zuta','rgb'].includes(data?.color)?data.color:'bela';
   panel.querySelector('input[value="'+color+'"]').checked=true;
   refresh();
@@ -218,8 +230,8 @@ function prepareSilhouette(){
 }
 function prepareOutline(){
  outlineNote='';
- if($('source-mode').value==='image'&&$('silhouette').checked)return prepareSilhouette();
- if($('source-mode').value!=='image'||$('image-treatment').value==='silhouette')return source;
+ if($('source-mode').value==='image'&&$('image-treatment').value==='outer')return prepareSilhouette();
+ if($('source-mode').value!=='image'||['silhouette','fill'].includes($('image-treatment').value))return source;
  const factor=Math.min(1,2048/Math.max(source.width,source.height)),w=Math.round(source.width*factor),h=Math.round(source.height*factor),c=document.createElement('canvas');c.width=w;c.height=h;
  const g=c.getContext('2d',{willReadFrequently:true});g.fillStyle='white';g.fillRect(0,0,w,h);g.drawImage(source,0,0,w,h);
  const pixels=g.getImageData(0,0,w,h),data=pixels.data,mask=new Uint8Array(w*h),outside=new Uint8Array(w*h),queue=new Int32Array(w*h),threshold=Number($('threshold').value),invert=$('invert').checked;let ink=0,head=0,tail=0;
@@ -251,7 +263,7 @@ function makeMask(useEditor=true){
  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x,k=i*4;const dark=(.2126*data[k]+.7152*data[k+1]+.0722*data[k+2])<threshold;if(dark!==invert){mask[i]=1;minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);}}
  // Outline mode promises a solid silhouette. Resampling a narrow exterior slit
  // can trap white pixels; fill these new holes after thresholding as well.
- const fill_image_interiors=!editing&&$('source-mode').value==='image'&&$('fill-interiors').checked;
+ const fill_image_interiors=!editing&&$('source-mode').value==='image'&&$('image-treatment').value==='fill';
  if(!editing&&(normalized||fill_image_interiors)){
   const outside=new Uint8Array(mask.length),queue=new Int32Array(mask.length);let head=0,tail=0;
   const visit=i=>{if(!mask[i]&&!outside[i]){outside[i]=1;queue[tail++]=i;}};
@@ -289,8 +301,8 @@ $('generate').addEventListener('click',()=>{
     if(b.type==='contour')ledMm+=Math.hypot(b.x-a.x,b.y-a.y);
   }
   const ledLabel=$('spacer').checked?'distancer':'oblik';
-  stats.unshift([(ledMm/1000).toFixed(2).replace('.',',')+' m','LED traka · '+ledLabel+' sa otvorima'+(result.copies?' · sve kopije':'')]);
-  if(result.copies>1)stats.push([(ledMm/1000/result.copies).toFixed(2).replace('.',',')+' m','LED traka po kopiji']);
+  stats.unshift([(ledMm/1000).toFixed(2).replace('.',',')+' m','Dužina kontura · '+ledLabel+' sa otvorima'+(result.copies?' · sve kopije':'')]);
+  if(result.copies>1)stats.push([(ledMm/1000/result.copies).toFixed(2).replace('.',',')+' m','Dužina kontura po kopiji']);
   if($('spacer').checked)stats.unshift([result.shapeWidth.toFixed(1)+' × '+result.shapeHeight.toFixed(1),'mm · distancer bez margina']);
   if(result.copies)stats.unshift([result.copies+' / '+result.capacity,'kopija / kapacitet ploče']);
   for(const [value,label] of stats){const box=document.createElement('div'),b=document.createElement('b'),small=document.createElement('small');b.textContent=value;small.textContent=label;box.append(b,small);$('stats').append(box);}
@@ -305,7 +317,7 @@ $('file').addEventListener('change',async()=>{
  try{const img=new Image();img.src=url;await img.decode();if(version!==loadVersion)return;if(img.naturalWidth*img.naturalHeight>40000000)throw new Error('Slika je prevelika. Smanji je na manje od 40 megapiksela.');source=img;status('Slika je učitana. Podesi dimenzije i generiši putanju.');draw();scheduleGenerate();}catch(error){if(version===loadVersion)status('Slika nije učitana. '+error.message,true);}finally{URL.revokeObjectURL(url);}
 });
 
-for(const id of ['threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bed','smoothing','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','silhouette','fill-interiors','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();$('spacer-settings').hidden=!$('spacer').checked;textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
+for(const id of ['threshold','invert','spacer','inset','width','margin','feed','heat','bed','smoothing','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','text-input','text-font','text-spacing','editor-connection'])$(id).addEventListener('input',()=>{invalidate();$('spacer-settings').hidden=!$('spacer').checked;textPreview();$('sheet-settings').hidden=$('sheet').value==='none';$('threshold-value').value=$('threshold').value;status($('auto-generate').checked?'Podešavanja su promenjena. Pripremam novu putanju…':'Podešavanja su promenjena. Ponovo generiši putanju.');scheduleGenerate();});
 $('text-font').addEventListener('change',loadTextFont);
 $('source-mode').addEventListener('change',()=>{++loadVersion;source=null;invalidate();const text=$('source-mode').value==='text';$('text-panel').hidden=!text;$('image-panel').hidden=$('source-mode').value!=='image';$('image-processing').hidden=$('source-mode').value!=='image';$('gallery-panel').hidden=$('source-mode').value!=='gallery';$('image-treatment').disabled=$('source-mode').value!=='image';$('file').value='';$('invert').checked=false;textPreview();status(text?'Unesi tekst, izaberi font i generiši putanju.':$('source-mode').value==='gallery'?'Izaberi oblik iz galerije.':'Učitaj sliku.');scheduleGenerate();});
 const modes=document.querySelectorAll('.source-tabs input');
@@ -317,19 +329,15 @@ $('source-mode').addEventListener('change',()=>{
  for(const radio of modes)radio.checked=radio.value===$('source-mode').value;
 });
 function syncMaterial(){
- $('cost-xps').checked=$('bed').value==='1250x600';
+ if($('spacer').checked)$('cost-led').checked=true;
  costs.refresh();
 }
 $('bed').addEventListener('input',syncMaterial);
-$('cost-xps').addEventListener('input',()=>{
- $('bed').value=$('cost-xps').checked?'1250x600':'1000x500';
- $('bed').dispatchEvent(new Event('input'));
-});
 function upgradeBoard(settings,xps){
  if(!settings.bed)settings.bed=xps||['1200x600','1250x600'].includes(settings.sheet)?'1250x600':'1000x500';
  if(['1000x500','1200x600','1250x600'].includes(settings.sheet))settings.sheet='board';
 }
-const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','resolution','spacer','inset','width','margin','feed','heat','bed','smoothing','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','silhouette','fill-interiors','image-treatment','editor-connection','editor-use','auto-generate'];
+const shareIds=['source-mode','text-input','text-font','text-spacing','threshold','invert','spacer','inset','width','margin','feed','heat','bed','smoothing','segment-length','route','packaging-frame','frame-shape','sheet','copies','copy-gap','specks','image-treatment','editor-connection','editor-use','auto-generate'];
 const isDefault=el=>el.type==='checkbox'?el.checked===el.defaultChecked:el.tagName==='SELECT'?[...el.options].every(o=>o.selected===o.defaultSelected):el.value===el.defaultValue;
 let restoring=false;
 function shareUrl(){const params=new URLSearchParams();for(const id of shareIds){const el=$(id);if(!isDefault(el))params.set(id,el.type==='checkbox'?(el.checked?'1':'0'):el.value);}
@@ -376,6 +384,8 @@ async function restoreFromUrl(){const params=new URLSearchParams(location.search
   upgradeBoard(board,params.get('cost-xps')==='1');
   params.set('bed',board.bed);
   if(board.sheet)params.set('sheet',board.sheet);
+  if(params.get('silhouette')==='1')params.set('image-treatment','outer');
+  else if(params.get('fill-interiors')==='1')params.set('image-treatment','fill');
   // Source mode resets some options (e.g. invert), so apply it before the rest.
   if(params.has('source-mode')&&[...$('source-mode').options].some(o=>o.value===params.get('source-mode'))){$('source-mode').value=params.get('source-mode');$('source-mode').dispatchEvent(new Event('change'));}
   for(const id of shareIds){if(id==='source-mode'||id==='editor-use'||!params.has(id))continue;const el=$(id),value=params.get(id);if(el.type==='checkbox')el.checked=value==='1';else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===value))el.value=value;}else el.value=value;}
@@ -467,6 +477,8 @@ function setupProjects(){
    if(file.size>limit)throw new Error('Maksimalna veličina projekta je 96 MB.');
    const p=JSON.parse(await file.text());
    if(p?.format!=='CNC Studio'||p.version!==1||!p.settings||typeof p.filename!=='string')throw new Error('Izaberi CNC Studio projekat verzije 1.');
+   if(p.settings.silhouette)p.settings['image-treatment']='outer';
+   else if(p.settings['fill-interiors'])p.settings['image-treatment']='fill';
    upgradeBoard(p.settings,p.costs?.xps);
    for(const id of fields){
     const el=$(id),v=p.settings[id];
