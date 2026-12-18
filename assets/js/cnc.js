@@ -63,6 +63,8 @@ function status(message,error=false){$('status').textContent=message;$('status')
 function scheduleGenerate(){clearTimeout(autoTimer);if(!$('auto-generate').checked||(!source&&$('source-mode').value!=='text'&&!$('editor-use').checked))return;autoTimer=setTimeout(()=>{$('generate').click();},500);}
 function clearGcode(){stopGcode();gcodePoints=[];gcodeBounds=null;$('gcode-play').disabled=true;$('gcode-step').disabled=true;$('gcode-position').textContent='Generiši putanju ili učitaj .gcode fajl za pregled.';$('gcode-preview').getContext('2d').clearRect(0,0,1100,500);}
 function setupCosts(){
+ const prices=JSON.parse($('cnc-prices')?.textContent||'{}');
+ const glue=prices.lepljenje||{standardna:2000,vodootporna:3000};
  const panel=document.createElement('section');
  panel.className='cnc-preview';
  panel.id='cnc-costs';
@@ -71,12 +73,18 @@ function setupCosts(){
   ['rate','LED traka (din/m)',800],
   ['controller','Kontroler (din)',2000],
   ['supply','Ispravljač (din)',1000],
-  ['glue','Lepljenje dioda (din)',1000]
+  ['glue','Lepljenje dioda (din)',glue.standardna]
  ];
  panel.innerHTML=`
  <header><h2>Procena cene</h2></header>
  <label class="check"><input id="cost-auto" type="checkbox" checked> Proceni dužinu po konturama</label>
  <small id="cost-help"></small>
+ <label class="check"><input id="cost-cob" type="checkbox"> COB traka (inače obična)</label>
+ <label class="check"><input id="cost-water" type="checkbox"> Vodootporna traka</label>
+ <label>Boja svetla <select id="cost-color" style="padding:8px;font-size:16px">
+ <option value="bela">Bela</option><option value="zuta">Žuta</option><option value="rgb">RGB</option>
+ </select></label>
+ <p id="cost-note"></p>
  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,136px),1fr));gap:12px;margin:18px 0">
  ${inputs.map(([id,label,value])=>`<label style="display:grid;align-content:end;gap:5px;font-size:14px">${label}<input style="width:100%;min-width:0;padding:9px;border:1px solid #b7c9c0;border-radius:8px;color:inherit;font-size:16px" id="cost-${id}" type="number" inputmode="decimal" required min="0" max="10000000" step="0.01" value="${value}"></label>`).join('')}
  </div>
@@ -90,6 +98,14 @@ function setupCosts(){
  const field=id=>$('cost-'+id);
  const fmt=new Intl.NumberFormat('sr-Latn-RS',{maximumFractionDigits:2});
  const money=n=>fmt.format(n)+' din';
+ field('note').textContent='Lepljenje standardne trake košta '+money(glue.standardna)+', a vodootporne '+money(glue.vodootporna)+' jer svaki spoj zahteva pažljiviju izradu i zaštitu od vlage.';
+ function applyPrices(){
+  const type=field('cob').checked?'cob':'obicna';
+  const protection=field('water').checked?'vodootporna':'standardna';
+  field('rate').value=prices[type]?.[protection]?.[field('color').value]??800;
+  field('glue').value=glue[protection];
+ }
+ applyPrices();
  let previous,estimate=null,manual='0';
  function refresh(){
   if(previous!==result){
@@ -123,17 +139,25 @@ function setupCosts(){
   total.textContent='Ukupno '+money(fixed+led);
  }
  panel.addEventListener('input',e=>{
+  if(['cob','water','color'].some(id=>e.target===field(id)))applyPrices();
   if(e.target===field('auto')&&!e.target.checked)field('meters').value=manual==='0'&&estimate!==null?estimate:manual;
   if(!field('auto').checked)manual=field('meters').value;
   refresh();
  });
  function read(){
   if(inputs.some(([id])=>!field(id).checkValidity()))throw new Error('Proveri procenu cene.');
-  return {auto:field('auto').checked,xps:field('xps').checked,...Object.fromEntries(inputs.map(([id])=>[id,field(id).valueAsNumber||0]))};
+  return {cob:field('cob').checked,water:field('water').checked,color:field('color').value,
+   auto:field('auto').checked,xps:field('xps').checked,...Object.fromEntries(inputs.map(([id])=>[id,field(id).valueAsNumber||0]))};
  }
  function restore(data){
   field('auto').checked=data?.auto!==false;field('xps').checked=data?.xps===true;
+  field('cob').checked=data?.cob===true;
+  field('water').checked=data?.water===true;
+  field('color').value=['bela','zuta','rgb'].includes(data?.color)?data.color:'bela';
+  applyPrices();
   for(const [id,,fallback] of inputs){
+   if(id==='glue'&&data?.water===undefined&&data?.glue===1000)continue;
+   if((id==='glue'||id==='rate')&&!Number.isFinite(data?.[id]))continue;
    const v=data?.[id];
    field(id).value=Number.isFinite(v)&&v>=0&&v<=1e7?v:fallback;
   }
