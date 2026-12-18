@@ -71,16 +71,22 @@ function setupCosts(){
  const money=n=>fmt.format(n)+' din';
  panel.innerHTML=`
  <header><h2>Procena cene · LED 24 V</h2></header>
- <label class="check"><input id="cost-cob" type="checkbox"> COB traka (inače obična)</label>
+ <div class="cost-body-inner">
+ <div class="cost-options">
+ <label class="check"><input id="cost-cob" type="checkbox"> COB traka</label>
  <label class="check"><input id="cost-water" type="checkbox"> Vodootporna traka</label>
- <label>Boja svetla <select id="cost-color" style="padding:8px;font-size:16px">
- <option value="bela">Bela</option><option value="zuta">Žuta</option><option value="rgb">RGB</option>
- </select></label>
-
+ <div class="cost-colors" role="radiogroup" aria-labelledby="cost-color-title">
+ <strong id="cost-color-title">Boja svetla</strong>
+ <label class="check"><input name="cost-color" type="radio" value="bela" checked> Bela</label>
+ <label class="check"><input name="cost-color" type="radio" value="zuta"> Žuta</label>
+ <label class="check"><input name="cost-color" type="radio" value="rgb"> RGB</label>
+ </div>
  <label class="check"><input id="cost-xps" type="checkbox"> Stirodur (+${money(prices.stirodur)})</label>
+ <label class="check"><input id="cost-finish" type="checkbox"> Šmirglanje i farbanje (+${money(prices.zavrsna_obrada)})</label>
+ </div>
  <div id="cost-detail" style="margin-top:14px"></div>
  <output id="cost-total" aria-live="polite" style="display:block;background:#183d38;color:white;padding:14px;border-radius:12px;margin:12px 0;font-size:22px;font-weight:700"></output>
- <small>Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small>`;
+ <small>Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small></div>`;
  $('stats').after(panel);
  const field=id=>$('cost-'+id);
  let previous,estimate=null;
@@ -103,7 +109,7 @@ function setupCosts(){
    total.textContent='Generiši putanju za obračun cene.';
    return;
   }
-  const {cob,water,color,xps}=read();
+  const {cob,water,color,xps,finish}=read();
   const rate=prices[cob?'cob':'obicna'][water?'vodootporna':'standardna'][color];
   const watts=prices.vati_po_metru[color];
   const power=estimate*watts;
@@ -123,6 +129,7 @@ function setupCosts(){
   }
   row('Sečenje stiropora',prices.secenje);
   if(xps)row('Stirodur',prices.stirodur);
+  if(finish)row('Šmirglanje i farbanje',prices.zavrsna_obrada);
   row('Izrada suženog oblika',prices.distancer);
   row('Lemljenje i lepljenje dioda',prices.lepljenje[water?'vodootporna':'standardna']);
   row('Traka '+fmt.format(estimate)+' m × '+money(rate)+'/m · '+watts+' W/m',Math.round(estimate*rate*100)/100);
@@ -133,13 +140,14 @@ function setupCosts(){
   detail.append('Snaga trake '+fmt.format(power)+' W · sa rezervom '+required+' W'+(count>1?' · procena za odvojene segmente':''));
   total.textContent='Ukupno '+money(sum);
  }
- panel.addEventListener('input',refresh);
+ panel.addEventListener('input',()=>{refresh();updateUrl();});
  function read(){
-  return {cob:field('cob').checked,water:field('water').checked,color:field('color').value,xps:field('xps').checked};
+  return {cob:field('cob').checked,water:field('water').checked,finish:field('finish').checked,color:panel.querySelector('input[name=cost-color]:checked').value,xps:field('xps').checked};
  }
  function restore(data){
-  for(const key of ['cob','water','xps'])field(key).checked=data?.[key]===true;
-  field('color').value=['bela','zuta','rgb'].includes(data?.color)?data.color:'bela';
+  for(const key of ['cob','water','xps','finish'])field(key).checked=data?.[key]===true;
+  const color=['bela','zuta','rgb'].includes(data?.color)?data.color:'bela';
+  panel.querySelector('input[value="'+color+'"]').checked=true;
   refresh();
  }
  refresh();
@@ -303,13 +311,17 @@ const shareIds=['source-mode','text-input','text-font','text-spacing','threshold
 const isDefault=el=>el.type==='checkbox'?el.checked===el.defaultChecked:el.tagName==='SELECT'?[...el.options].every(o=>o.selected===o.defaultSelected):el.value===el.defaultValue;
 let restoring=false;
 function shareUrl(){const params=new URLSearchParams();for(const id of shareIds){const el=$(id);if(!isDefault(el))params.set(id,el.type==='checkbox'?(el.checked?'1':'0'):el.value);}
+ for(const [key,value] of Object.entries(costs.read())){
+  if(value&&value!=='bela')params.set('cost-'+key,value===true?'1':value);
+ }
+ if(!isDefault($('show-image')))params.set('show-image',$('show-image').checked?'1':'0');
  const layout=CNCEditor.serialize();if(layout.list.length)params.set('editor',JSON.stringify(layout.list));
  const query=params.toString();return {url:location.pathname+(query?'?'+query:'')+location.hash,skipped:layout.skipped};}
 // While a shared link is being restored, keep its address intact.
 function updateUrl(){if(!restoring)history.replaceState(null,'',shareUrl().url);}
 for(const id of shareIds)$(id).addEventListener(id==='source-mode'||$(id).type==='checkbox'?'change':'input',updateUrl);
 document.addEventListener('cnc-editor-change',updateUrl);
-$('share-link').addEventListener('click',async()=>{updateUrl();const skipped=shareUrl().skipped,note=skipped?' Učitane slike iz editora ('+skipped+') nisu u linku.':'';try{await navigator.clipboard.writeText(location.href);status('Link sa tekstom, podešavanjima i rasporedom u editoru je kopiran.'+note);}catch{status('Kopiraj adresu iz pregledača: '+location.href+note);}});
+
 // Rebuild an editor element from its recipe: text, single letter, gallery shape or a split part.
 async function buildRecipe(recipe){
  if(!recipe||typeof recipe!=='object')throw new Error('Nepoznat element.');
@@ -333,9 +345,11 @@ async function buildRecipe(recipe){
   makeMask(false);return raster;
  }finally{source=previous;}
 }
-async function restoreFromUrl(){const params=new URLSearchParams(location.search);if(![...params.keys()].some(k=>shareIds.includes(k)||k==='editor'))return;
+async function restoreFromUrl(){const params=new URLSearchParams(location.search);if(![...params.keys()].some(k=>shareIds.includes(k)||k==='editor'||k==='show-image'||k.startsWith('cost-')))return;
  restoring=true;
  try{
+  costs.restore(Object.fromEntries(Object.keys(costs.read()).map(key=>[key,key==='color'?params.get('cost-color'):params.get('cost-'+key)==='1'])));
+  if(params.has('show-image'))$('show-image').checked=params.get('show-image')==='1';
   // Source mode resets some options (e.g. invert), so apply it before the rest.
   if(params.has('source-mode')&&[...$('source-mode').options].some(o=>o.value===params.get('source-mode'))){$('source-mode').value=params.get('source-mode');$('source-mode').dispatchEvent(new Event('change'));}
   for(const id of shareIds){if(id==='source-mode'||id==='editor-use'||!params.has(id))continue;const el=$(id),value=params.get(id);if(el.type==='checkbox')el.checked=value==='1';else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===value))el.value=value;}else el.value=value;}
@@ -368,14 +382,18 @@ function setupProjects(){
   c.width=source.width;c.height=source.height;c.getContext('2d').drawImage(source,0,0);
   return c.toDataURL('image/png');
  }
- $('project-save').onclick=()=>{
-  try{
+ function projectFile(){
    const settings=Object.fromEntries(fields.map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));
    for(const id of fields){const el=$(id);if(el.type==="number"&&(!Number.isFinite(el.valueAsNumber)||!el.checkValidity()))throw new Error("Proveri polje "+el.parentElement.firstChild.textContent);}
    const project={format:'CNC Studio',version:1,settings,costs:costs.read(),items:CNCEditor.projectItems(),source:encodeSource(),filename:$('filename').textContent};
    if(project.source==="data:,"||project.items.some(i=>i.png==="data:,"))throw new Error("Slika je prevelika za čuvanje u ovom pregledaču.");
    const file=new Blob([JSON.stringify(project)],{type:'application/json'});
    if(file.size>limit)throw new Error('Projekat je veći od 96 MB. Smanji slike.');
+   return file;
+ }
+ $('project-save').onclick=()=>{
+  try{
+   const file=projectFile();
    const a=document.createElement('a');
    a.href=URL.createObjectURL(file);
    a.download='CNC-'+new Date().toISOString().slice(0,19).replace(/[T:]/g,'-')+'.cnc.json';
@@ -384,8 +402,37 @@ function setupProjects(){
   }catch(error){info.textContent='Čuvanje nije uspelo. '+error.message;}
  };
  $('project-open').onclick=()=>picker.click();
- picker.onchange=async()=>{
-  const file=picker.files[0];picker.value='';if(!file)return;
+ $('share-link').textContent='🔗 Kopiraj link projekta';
+ const shareHint=$('share-link').nextElementSibling;
+ if(shareHint?.matches('small'))shareHint.textContent='Link deli crtež, podešavanja i izbor za obračun po važećem cenovniku. Za slike koristi dugme iznad. Velike projekte pošalji kao fajl.';
+ const prefix='#cnc-project=';
+ const maxLink=1000000;
+ $('share-link').addEventListener('click',async()=>{
+  if(restoring)return;
+  if(gcodeFile){status('Učitani G-kod se deli kao zaseban fajl.',true);return;}
+  let link;
+  try{
+   updateUrl();
+   link=location.href;
+   if(shareUrl().skipped||(source&&$('source-mode').value!=='text')||link.length>8000){
+    const file=projectFile();
+    if(file.size>maxLink)throw new Error('Za veliki projekat koristi „Sačuvaj projekat“ i pošalji fajl.');
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    let binary='';
+    for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    link=location.origin+location.pathname+prefix+btoa(binary);
+    if(link.length>maxLink)throw new Error('Link je predugačak. Pošalji sačuvani projekat kao fajl.');
+   }
+  }catch(error){status(error.message,true);return;}
+  try{
+   await navigator.clipboard.writeText(link);
+   status('Kopiran je link sa projektom i izborom za obračun.'+(link.length>8000?' Dugačak link može biti skraćen u poruci. Ako se to desi, pošalji fajl projekta.':''));
+  }catch{window.prompt('Kopiraj link projekta',link);}
+ });
+ picker.onchange=()=>{
+  const file=picker.files[0];picker.value='';if(file)loadProject(file);
+ };
+ async function loadProject(file,shared=false){
   if(restoring){info.textContent='Sačekaj da se učitavanje završi.';return;}
   $('project-open').disabled=true;
   try{
@@ -418,7 +465,7 @@ function setupProjects(){
    }
    const image=p.source===null?null:await decode(p.source);
    const commit=await CNCEditor.prepareProject(p.items,decode);
-   if(!window.confirm('Učitavanje će zameniti trenutni crtež i podešavanja. Nastavi?')){
+   if(!shared&&!window.confirm('Učitavanje će zameniti trenutni crtež i podešavanja. Nastavi?')){
     info.textContent='Trenutni projekat je zadržan.';return;
    }
    restoring=true;
@@ -433,14 +480,22 @@ function setupProjects(){
    $('text-input').dispatchEvent(new Event('input'));loadTextFont();
    $('editor-note').textContent='Projekat je učitan. Izaberi element za uređivanje.';
    info.textContent='Učitano: '+file.name+' · Proveri dimenzije, grejanje i brzinu pre sečenja.';
+   if(shared)history.replaceState(null,'',location.pathname);
    restoring=false;updateUrl();
+   if(shared)scheduleGenerate();
   }catch(error){info.textContent='Učitavanje nije uspelo. '+error.message;}
   finally{restoring=false;$('project-open').disabled=false;}
- };
+ }
+ if(!location.hash.startsWith(prefix)){restoreFromUrl();return;}
+ try{
+  if(location.hash.length>maxLink)throw new Error();
+  const bytes=Uint8Array.from(atob(location.hash.slice(prefix.length)),c=>c.charCodeAt(0));
+  loadProject(new File([bytes],'Deljeni projekat'),true);
+ }catch{info.textContent='Neispravan link projekta.';}
 }
+textPreview();loadTextFont();
 setupProjects();
-textPreview();loadTextFont();restoreFromUrl();
-$('progress').addEventListener('input',draw);$('show-image').addEventListener('change',draw);
+$('progress').addEventListener('input',draw);$('show-image').addEventListener('change',()=>{draw();updateUrl();});
 $('confirm').addEventListener('change',()=>{$('download').disabled=!result||!$('confirm').checked;});
 $('download').addEventListener('click',()=>{if(!result||!$('confirm').checked)return;const url=URL.createObjectURL(new Blob([result.code],{type:'text/plain'})),a=document.createElement('a');a.href=url;const sourceName=$('editor-use').checked?'oblik-sa-postoljem':$('source-mode').value==='text'?$('text-input').value:($('file').files[0]?.name||$('filename').textContent);
 const base=sourceName.replace(/\.(png|jpe?g|webp|svg)$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,'-').trim().replace(/[. ]+$/,'').slice(0,120)||'oblik';
