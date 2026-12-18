@@ -68,8 +68,10 @@ function setupCosts(){
  <header><h2>Procena cene</h2></header>
  <div class="cost-body-inner">
  <div class="cost-options">
+ <label class="check"><input id="cost-alubond" type="checkbox"> Alubond podloga (${money(prices.alubond_m2)}/m²)</label>
  <label class="check"><input id="cost-finish" type="checkbox"> Šmirglanje i farbanje (+${money(prices.zavrsna_obrada)})</label>
  </div>
+ <small id="cost-panel-note" hidden>Za svaku kopiju računamo pravougaonu podlogu prema prednjem obliku sa marginom sa svake strane. Dimenzije zaokružujemo naviše na ceo milimetar.</small>
  <div class="led-inset-row">
   <label class="check"><input id="cost-led" type="checkbox"> Postavi LED traku na distancer – sužen oblik</label>
   <label id="spacer-settings" hidden>Uvlačenje (mm)<input type="number" id="inset" min="0.01" step="any" required value="10"></label>
@@ -91,7 +93,7 @@ function setupCosts(){
  </div>
  <div id="cost-detail" style="margin-top:14px"></div>
  <output id="cost-total" aria-live="polite" style="display:block;background:#183d38;color:white;padding:14px;border-radius:12px;margin:12px 0;font-size:22px;font-weight:700"></output>
- <small id="cost-note" hidden>Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small></div>`;
+ <small id="cost-note" hidden>U cenu trake uključeni su nabavka i žice. Dužina prati sve konture i kopije bez okvira i prelaza žice. Na snagu trake dodajemo ${prices.rezerva_procenat}% rezerve. Vodootporna traka i napajanje koštaju okvirno dvostruko. Zaštita svakog spoja povećava cenu rada za ${money(prices.lepljenje.vodootporna-prices.lepljenje.standardna)}.</small></div>`;
  $('stats').after(panel);
  const field=id=>$('cost-'+id);
  let previous,estimate=null;
@@ -110,7 +112,8 @@ function setupCosts(){
 
   const detail=field('detail'),total=field('total');
   detail.replaceChildren();
-  const {cob,water,color,led,finish}=read();
+  const {cob,water,color,led,finish,alubond}=read();
+  field('panel-note').hidden=!alubond;
   field('led-options').hidden=field('note').hidden=!led;
   $('spacer-settings').hidden=!$('cost-led').checked;
   let sum=0;
@@ -125,11 +128,22 @@ function setupCosts(){
   if($('bed').value==='1250x600')row('Sečenje stirodura',prices.stirodur);
   else row('Sečenje stiropora',prices.secenje);
   if(finish)row('Šmirglanje i farbanje',prices.zavrsna_obrada);
+  if(alubond){
+   if(!result){
+    total.textContent='Fiksno '+money(sum)+' · Generiši putanju za ukupnu cenu.';
+    return;
+   }
+   const {width,height}=result.backing;
+   const pieces=result.copies||1;
+   const area=width*height*pieces/1e6;
+   const size=(pieces>1?pieces+' × ':'')+width+' × '+height+' mm';
+   row('Alubond · '+size,Math.round(area*prices.alubond_m2*100)/100);
+  }
   if(!led){total.textContent='Ukupno '+money(sum);return;}
   row('Izrada suženog oblika od stiropora',prices.distancer);
   row('Lemljenje i lepljenje dioda',prices.lepljenje[water?'vodootporna':'standardna']);
   if(!estimate){total.textContent='Fiksno '+money(sum)+' · Generiši putanju za ukupnu cenu.';return;}
-  const rate=prices[cob?'cob':'obicna'][water?'vodootporna':'standardna'][color];
+  const rate=prices[cob?'cob':'obicna'][water?'vodootporna':'standardna'][color]+prices.nabavka_i_zice[color];
   const watts=prices.vati_po_metru[color];
   const power=estimate*watts;
   const required=Math.ceil(power*(100+prices.rezerva_procenat)/100-1e-9);
@@ -147,10 +161,10 @@ function setupCosts(){
  }
  panel.addEventListener('input',()=>{refresh();updateUrl();});
  function read(){
-  return {cob:field('cob').checked,water:field('water').checked,finish:field('finish').checked,color:panel.querySelector('input[name=cost-color]:checked').value,led:field('led').checked};
+  return {alubond:field('alubond').checked,cob:field('cob').checked,water:field('water').checked,finish:field('finish').checked,color:panel.querySelector('input[name=cost-color]:checked').value,led:field('led').checked};
  }
  function restore(data){
-  for(const key of ['cob','water','led','finish'])field(key).checked=data?.[key]===true;
+  for(const key of ['alubond','cob','water','led','finish'])field(key).checked=data?.[key]===true;
   const color=['bela','zuta','rgb'].includes(data?.color)?data.color:'bela';
   panel.querySelector('input[value="'+color+'"]').checked=true;
   refresh();
@@ -268,14 +282,14 @@ function makeMask(useEditor=true){
  const removed=removeSpecks(mask,w,h,Number($('specks').value));
  if(removed){outlineNote+='Uklonjeno sitnih tačaka: '+removed+'. ';minX=w;minY=h;maxX=maxY=-1;for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(mask[y*w+x]){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);}}
  if(maxX<0)throw new Error('Nenađeni oblici: promeni prag ili obrni boje.');
- const originalWidth=maxX-minX+1;
+ const originalWidth=maxX-minX+1,originalHeight=maxY-minY+1;
  if(useEditor&&$('cost-led').checked){
   [minX,minY,maxX,maxY]=insetMask(mask,w,minX,minY,originalWidth,maxY-minY+1,Number($('width').value)/originalWidth);
  }
  const W=maxX-minX+1,H=maxY-minY+1,cropped=new Uint8Array(W*H);raster=document.createElement('canvas');raster.width=W;raster.height=H;const rc=raster.getContext('2d'),pixels=rc.createImageData(W,H);
  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x;cropped[i]=mask[(y+minY)*w+x+minX];if(cropped[i]){pixels.data[i*4]=24;pixels.data[i*4+1]=61;pixels.data[i*4+2]=56;pixels.data[i*4+3]=255;}}
  if(editing&&$('editor-connection').value==='manual'){let components=0;const seen=new Uint8Array(cropped.length),queue=new Int32Array(cropped.length);for(let start=0;start<cropped.length;start++){if(!cropped[start]||seen[start])continue;if(++components>1)throw new Error('Elementi u editoru nisu spojeni u jedan komad. Pomeri ih tako da se oblik i postolje preklapaju.');let head=0,tail=1;queue[0]=start;seen[start]=1;while(head<tail){const i=queue[head++],x=i%W;for(const j of [x>0?i-1:-1,x<W-1?i+1:-1,i>=W?i-W:-1,i<W*(H-1)?i+W:-1])if(j>=0&&cropped[j]&&!seen[j]){seen[j]=1;queue[tail++]=j;}}}}
- rc.putImageData(pixels,0,0);return {mask:cropped,w:W,h:H,originalWidth};
+ rc.putImageData(pixels,0,0);return {mask:cropped,w:W,h:H,originalWidth,originalHeight};
 }
 $('generate').addEventListener('click',()=>{
  clearTimeout(autoTimer);
@@ -283,9 +297,13 @@ $('generate').addEventListener('click',()=>{
  try{
   const options={};for(const id of ['width','margin','feed','heat']){if(!$(id).checkValidity())throw new Error('Proveri opseg polja: '+$(id).parentElement.firstChild.textContent);options[id]=Number($(id).value);}
   [options.bedX,options.bedY]=$('bed').value.split('x').map(Number);
-  options.endPosition='top-right';options.positioning='relative';options.direction='down';options.segmentLength=Number($('segment-length').value);options.sheet=$('sheet').value==='board'?$('bed').value:'none';options.copies=Number($('copies').value);options.copyGap=Number($('copy-gap').value);options.packagingFrame=$('packaging-frame').checked;options.frameShape=$('frame-shape').value;options.route=$('route').value;options.smoothing=Number($('smoothing').value);const {mask,w,h,originalWidth}=makeMask();
+  options.endPosition='top-right';options.positioning='relative';options.direction='down';options.segmentLength=Number($('segment-length').value);options.sheet=$('sheet').value==='board'?$('bed').value:'none';options.copies=Number($('copies').value);options.copyGap=Number($('copy-gap').value);options.packagingFrame=$('packaging-frame').checked;options.frameShape=$('frame-shape').value;options.route=$('route').value;options.smoothing=Number($('smoothing').value);const {mask,w,h,originalWidth,originalHeight}=makeMask();
+  const backing={
+   width:Math.ceil(options.width+2*options.margin),
+   height:Math.ceil(options.width*originalHeight/originalWidth+2*options.margin)
+  };
   if($('cost-led').checked)options.width*=w/originalWidth;
-  result=FoamCNC.plan(mask,w,h,options);costs.refresh();$('code').textContent=result.code;$('code-line-count').textContent='('+result.code.trimEnd().split(/\r?\n/).length.toLocaleString('sr-Latn')+' linija)';$('progress').disabled=false;$('progress').value=1000;$('confirm').disabled=false;loadGcode();
+  result=FoamCNC.plan(mask,w,h,options);result.backing=backing;costs.refresh();$('code').textContent=result.code;$('code-line-count').textContent='('+result.code.trimEnd().split(/\r?\n/).length.toLocaleString('sr-Latn')+' linija)';$('progress').disabled=false;$('progress').value=1000;$('confirm').disabled=false;loadGcode();
   const stats=[[result.count,'zatvorenih kontura'],[result.entries,'ulaznih proreza'],[result.totalX.toFixed(1)+' × '+result.totalY.toFixed(1),result.copies?'mm · ploča':'mm sa marginama'],[result.minutes.toFixed(1),'min · bez ubrzanja'],[(result.length/1000).toFixed(2),'m ukupne putanje']];
   // Only finished edges, excluding entry cuts, packaging and travel.
   let ledMm=0;
